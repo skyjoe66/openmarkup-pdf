@@ -1,0 +1,6 @@
+# Runtime dependencies for PeeDeeF.
+# PyMuPDF is AGPL-3.0 (personal use only, see plan doc).
+pymupdf==2.2
+# Essentials only: QtCore, QtGui, QtWidgets, QtPrintSupport. Avoids the
+# large WebEngine and Addons wheels that the full PySide6 package pulls in.
+PySide6-Essentials==6.12.1

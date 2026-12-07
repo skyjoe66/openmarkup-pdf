@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  checks:
+    name: Lint, types, tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Qt runtime libraries
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+  windows:
+    name: Tests and installer (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build app and installer
+        shell: pwsh
+        run: ./_packaging/build.ps1
+      - name: Smoke test the built exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "_packaging\output\dist\PeeDeeF\PeeDeeF.exe" -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "PeeDeeF.exe exited early with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PeeDeeF-installer
+          path: _packaging/output/PeeDeeF-Setup-*.exe
+          retention-days: 30
