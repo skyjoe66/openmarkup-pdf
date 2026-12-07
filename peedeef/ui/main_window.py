@@ -18,9 +18,13 @@ from PySide6.QtWidgets import (
 )
 
 from peedeef import APP_NAME, __version__
+from peedeef.core.layout import MARGIN_PX
 from peedeef.core.session import DocumentSession
 from peedeef.engine.base import EngineError, PdfEngine
 from peedeef.ui.page_view import PageView
+
+# On open, zoom to fit the page width, but no larger than this.
+DEFAULT_MAX_OPEN_ZOOM = 1.5
 
 
 class MainWindow(QMainWindow):
@@ -37,6 +41,10 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
 
         self.page_view = PageView(self)
+        self.page_view.current_page_changed.connect(self._on_view_page_changed)
+        self.page_view.zoom_step_requested.connect(
+            lambda step: self.zoom_in() if step > 0 else self.zoom_out()
+        )
         self.setCentralWidget(self.page_view)
 
         self._page_spin = QSpinBox(self)
@@ -144,7 +152,9 @@ class MainWindow(QMainWindow):
         self.close_document()
         self._session = session
         self.setWindowTitle(f"{session.title} - {APP_NAME}")
-        self._render()
+        session.set_zoom(min(self._fit_width_zoom(), DEFAULT_MAX_OPEN_ZOOM))
+        self.page_view.set_document(session.document, session.zoom)
+        self._update_controls()
         self.statusBar().showMessage(f"Opened {path}", 4000)
         return True
 
@@ -175,8 +185,9 @@ class MainWindow(QMainWindow):
         self._update_controls()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt name)
-        """Release the document when the window closes."""
+        """Release the document and stop rendering when the window closes."""
         self.close_document()
+        self.page_view.shutdown()
         super().closeEvent(event)
 
     # ----- navigation and zoom ---------------------------------------------
@@ -185,11 +196,9 @@ class MainWindow(QMainWindow):
         """Show page ``index`` (0-based)."""
         if self._session is None:
             return
-        before = self._session.current_page
         self._session.go_to(index)
-        self._render()
-        if self._session.current_page != before:
-            self.page_view.scroll_to_top()
+        self.page_view.scroll_to_page(self._session.current_page)
+        self._update_controls()
 
     def next_page(self) -> None:
         """Show the next page."""
@@ -211,7 +220,8 @@ class MainWindow(QMainWindow):
         if self._session is None:
             return
         self._session.set_zoom(zoom)
-        self._render()
+        self.page_view.set_zoom(self._session.zoom)
+        self._update_controls()
 
     def zoom_in(self) -> None:
         """Zoom in one step."""
@@ -223,30 +233,27 @@ class MainWindow(QMainWindow):
         if self._session is not None:
             self.set_zoom(self._session.zoom / 1.25)
 
-    def fit_width(self) -> None:
-        """Zoom so the page fills the view width."""
+    def _fit_width_zoom(self) -> float:
         if self._session is None:
-            return
-        margin = 24 + self.page_view.verticalScrollBar().sizeHint().width()
-        self.set_zoom(self._session.fit_width_zoom(self.page_view.viewport().width() - margin))
+            return 1.0
+        margin = 2 * MARGIN_PX + self.page_view.verticalScrollBar().sizeHint().width()
+        return self._session.fit_width_zoom(self.page_view.viewport().width() - margin)
+
+    def fit_width(self) -> None:
+        """Zoom so the current page fills the view width."""
+        if self._session is not None:
+            self.set_zoom(self._fit_width_zoom())
+
+    def _on_view_page_changed(self, index: int) -> None:
+        if self._session is not None:
+            self._session.go_to(index)
+            self._update_controls()
 
     def _on_page_spin(self, value: int) -> None:
         if self._session is not None and value - 1 != self._session.current_page:
             self.go_to_page(value - 1)
 
-    # ----- rendering ---------------------------------------------------------
-
-    def _render(self) -> None:
-        if self._session is None:
-            return
-        dpr = self.devicePixelRatioF()
-        try:
-            page = self._session.render_current(dpr)
-        except EngineError as exc:
-            self.page_view.clear_page(str(exc))
-        else:
-            self.page_view.show_page(page, dpr)
-        self._update_controls()
+    # ----- controls -------------------------------------------------------------
 
     def _update_controls(self) -> None:
         has_doc = self._session is not None

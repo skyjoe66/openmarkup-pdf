@@ -86,13 +86,8 @@ class DocumentSession:
         """Zoom out one step."""
         return self.set_zoom(self._zoom / ZOOM_STEP)
 
-    def fit_width_zoom(self, viewport_width_px: int, device_pixel_ratio: float = 1.0) -> float:
-        """Return the zoom that fits the current page to a viewport width.
-
-        ``device_pixel_ratio`` accounts for Windows display scaling; the
-        caller renders at ``zoom * device_pixel_ratio`` and displays the
-        bitmap at logical size.
-        """
+    def fit_width_zoom(self, viewport_width_px: int) -> float:
+        """Return the zoom that fits the current page to a viewport width in logical pixels."""
         if self.page_count == 0 or viewport_width_px <= 0:
             return self._zoom
         page_width = self._doc.page_size(self._page).width

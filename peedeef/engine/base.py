@@ -68,6 +68,15 @@ class PdfDocument(Protocol):
         """Return the size of page ``index`` (0-based) in points."""
         ...
 
+    def page_sizes(self) -> list[PageSize]:
+        """Return the size of every page, in order."""
+        ...
+
+    @property
+    def is_closed(self) -> bool:
+        """True once the document has been closed."""
+        ...
+
     def render_page(self, index: int, zoom: float) -> RenderedPage:
         """Render page ``index`` at ``zoom`` (1.0 = 72 dpi)."""
         ...
@@ -77,7 +86,7 @@ class PdfDocument(Protocol):
         ...
 
     def close(self) -> None:
-        """Release the document. Further calls are invalid."""
+        """Release the document. Later calls raise ``EngineError``."""
         ...
 
 
