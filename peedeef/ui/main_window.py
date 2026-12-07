@@ -1,51 +1,92 @@
-"""Main application window."""
+"""Main application window: tabs, menus, toolbar, side panel and find bar."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QSpinBox,
+    QStackedWidget,
+    QTabWidget,
     QToolBar,
+    QVBoxLayout,
     QWidget,
 )
 
 from peedeef import APP_NAME, __version__
 from peedeef.core.layout import MARGIN_PX
+from peedeef.core.search import SearchResults
 from peedeef.core.session import DocumentSession
 from peedeef.engine.base import EngineError, PdfEngine
+from peedeef.ui.document_tab import DocumentTab
+from peedeef.ui.find_bar import FindBar
 from peedeef.ui.page_view import PageView
+from peedeef.ui.side_panel import SidePanel
 
 # On open, zoom to fit the page width, but no larger than this.
 DEFAULT_MAX_OPEN_ZOOM = 1.5
+MAX_RECENT_FILES = 10
+EMPTY_MESSAGE = "Open a PDF with File > Open, or drag one here."
 
 
 class MainWindow(QMainWindow):
-    """Top-level window: menus, toolbar, page view and status bar."""
+    """Top-level window. Every action applies to the active tab."""
 
-    def __init__(self, engine: PdfEngine, parent: QWidget | None = None) -> None:
-        """Build the window around a PDF engine."""
+    def __init__(
+        self,
+        engine: PdfEngine,
+        settings: QSettings | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        """Build the window around a PDF engine and a settings store."""
         super().__init__(parent)
         self._engine = engine
-        self._session: DocumentSession | None = None
+        self._settings = settings if settings is not None else QSettings(APP_NAME, APP_NAME)
 
         self.setWindowTitle(APP_NAME)
-        self.resize(1100, 850)
+        self.resize(1200, 900)
         self.setAcceptDrops(True)
 
-        self.page_view = PageView(self)
-        self.page_view.current_page_changed.connect(self._on_view_page_changed)
-        self.page_view.zoom_step_requested.connect(
-            lambda step: self.zoom_in() if step > 0 else self.zoom_out()
-        )
-        self.setCentralWidget(self.page_view)
+        self.tabs = QTabWidget(self)
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+        empty = QLabel(EMPTY_MESSAGE, self)
+        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty.setStyleSheet("background: #5f6368; color: #e8eaed; font-size: 14px;")
+        self._stack = QStackedWidget(self)
+        self._stack.addWidget(empty)
+        self._stack.addWidget(self.tabs)
+
+        self.find_bar = FindBar(self)
+        self.find_bar.find_next.connect(lambda term: self._find(term, forward=True))
+        self.find_bar.find_previous.connect(lambda term: self._find(term, forward=False))
+        self.find_bar.closed.connect(self._clear_find)
+
+        central = QWidget(self)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.find_bar)
+        layout.addWidget(self._stack)
+        self.setCentralWidget(central)
+
+        self.side_panel = SidePanel(self)
+        self.side_panel.page_requested.connect(self.go_to_page)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_panel)
 
         self._page_spin = QSpinBox(self)
         self._page_spin.setMinimum(1)
@@ -60,7 +101,32 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._update_controls()
 
-    # ----- setup -----------------------------------------------------------
+    # ----- active tab -----------------------------------------------------------
+
+    @property
+    def current_tab(self) -> DocumentTab | None:
+        """The active document tab, if any."""
+        widget = self.tabs.currentWidget()
+        return widget if isinstance(widget, DocumentTab) else None
+
+    @property
+    def session(self) -> DocumentSession | None:
+        """Session of the active tab."""
+        tab = self.current_tab
+        return tab.session if tab else None
+
+    @property
+    def page_view(self) -> PageView | None:
+        """Page view of the active tab."""
+        tab = self.current_tab
+        return tab.page_view if tab else None
+
+    def _tabs(self) -> list[DocumentTab]:
+        return [
+            w for i in range(self.tabs.count()) if isinstance(w := self.tabs.widget(i), DocumentTab)
+        ]
+
+    # ----- setup ------------------------------------------------------------------
 
     def _action(self, text: str, shortcut: QKeySequence | str | None, slot: object) -> QAction:
         action = QAction(text, self)
@@ -74,6 +140,15 @@ class MainWindow(QMainWindow):
         self.act_open = self._action("&Open...", QKeySequence(std.Open), self.open_dialog)
         self.act_close = self._action("&Close", QKeySequence(std.Close), self.close_document)
         self.act_exit = self._action("E&xit", QKeySequence(std.Quit), self.close)
+        self.act_copy = self._action("&Copy", QKeySequence(std.Copy), self.copy_selection)
+        self.act_select_all = self._action(
+            "Select &All", QKeySequence(std.SelectAll), self.select_all
+        )
+        self.act_find = self._action("&Find...", QKeySequence(std.Find), self.open_find)
+        self.act_find_next = self._action("Find &Next", "F3", lambda: self._find_again(True))
+        self.act_find_prev = self._action(
+            "Find &Previous", "Shift+F3", lambda: self._find_again(False)
+        )
         self.act_prev = self._action("&Previous Page", "PgUp", self.previous_page)
         self.act_next = self._action("&Next Page", "PgDown", self.next_page)
         self.act_first = self._action("&First Page", "Home", lambda: self.go_to_page(0))
@@ -82,30 +157,52 @@ class MainWindow(QMainWindow):
         self.act_zoom_out = self._action("Zoom &Out", QKeySequence(std.ZoomOut), self.zoom_out)
         self.act_zoom_100 = self._action("&Actual Size", "Ctrl+0", lambda: self.set_zoom(1.0))
         self.act_fit_width = self._action("Fit &Width", "Ctrl+2", self.fit_width)
+        self.act_next_tab = self._action("Next &Tab", "Ctrl+Tab", lambda: self._cycle_tab(1))
+        self.act_prev_tab = self._action(
+            "Previous T&ab", "Ctrl+Shift+Tab", lambda: self._cycle_tab(-1)
+        )
+        self.act_panel = self.side_panel.toggleViewAction()
+        self.act_panel.setText("&Navigation Panel")
+        self.act_panel.setShortcut(QKeySequence("F4"))
         self.act_about = self._action("&About PeeDeeF", None, self.show_about)
 
     def _build_menus(self) -> None:
         bar = self.menuBar()
         file_menu = bar.addMenu("&File")
-        file_menu.addActions([self.act_open, self.act_close])
+        file_menu.addAction(self.act_open)
+        self.recent_menu = QMenu("Open &Recent", self)
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        file_menu.addMenu(self.recent_menu)
+        file_menu.addAction(self.act_close)
         file_menu.addSeparator()
         file_menu.addAction(self.act_exit)
+
+        edit_menu = bar.addMenu("&Edit")
+        edit_menu.addActions([self.act_copy, self.act_select_all])
+        edit_menu.addSeparator()
+        edit_menu.addActions([self.act_find, self.act_find_next, self.act_find_prev])
 
         view_menu = bar.addMenu("&View")
         view_menu.addActions(
             [self.act_zoom_in, self.act_zoom_out, self.act_zoom_100, self.act_fit_width]
         )
+        view_menu.addSeparator()
+        view_menu.addAction(self.act_panel)
 
         go_menu = bar.addMenu("&Go")
         go_menu.addActions([self.act_first, self.act_prev, self.act_next, self.act_last])
+        go_menu.addSeparator()
+        go_menu.addActions([self.act_next_tab, self.act_prev_tab])
 
         help_menu = bar.addMenu("&Help")
         help_menu.addAction(self.act_about)
 
     def _build_toolbar(self) -> None:
         tb = QToolBar("Main", self)
+        tb.setObjectName("MainToolbar")
         tb.setMovable(False)
         tb.addAction(self.act_open)
+        tb.addAction(self.act_panel)
         tb.addSeparator()
         tb.addAction(self.act_prev)
         tb.addWidget(self._page_spin)
@@ -116,45 +213,57 @@ class MainWindow(QMainWindow):
         tb.addWidget(self._zoom_label)
         tb.addAction(self.act_zoom_in)
         tb.addAction(self.act_fit_width)
+        tb.addSeparator()
+        tb.addAction(self.act_find)
         self.addToolBar(tb)
 
-    # ----- document lifecycle ---------------------------------------------
-
-    @property
-    def session(self) -> DocumentSession | None:
-        """The open document session, if any."""
-        return self._session
+    # ----- opening and closing ------------------------------------------------------
 
     def open_dialog(self) -> None:
-        """Ask for a file and open it."""
-        path, _ = QFileDialog.getOpenFileName(self, "Open PDF", "", "PDF files (*.pdf)")
-        if path:
+        """Ask for one or more files and open them."""
+        start_dir = str(self._settings.value("last_dir", ""))
+        paths, _ = QFileDialog.getOpenFileNames(self, "Open PDF", start_dir, "PDF files (*.pdf)")
+        for path in paths:
             self.open_path(Path(path))
 
     def open_path(self, path: Path, *, interactive: bool = True) -> bool:
-        """Open ``path``, replacing any open document. Return True on success.
+        """Open ``path`` in a new tab, or switch to it if already open.
 
-        With ``interactive=False`` no dialogs are shown (used by tests and
-        command-line opening of locked files fails quietly).
+        With ``interactive=False`` no dialogs are shown (tests, scripted use).
         """
+        resolved = path.resolve()
+        for tab in self._tabs():
+            doc_path = tab.session.document.path
+            if doc_path is not None and doc_path.resolve() == resolved:
+                self.tabs.setCurrentWidget(tab)
+                return True
         try:
             session = DocumentSession.open(self._engine, path)
         except EngineError as exc:
             if interactive:
                 QMessageBox.warning(self, APP_NAME, str(exc))
             self.statusBar().showMessage(str(exc), 8000)
+            self._forget_recent(path)
             return False
 
         if session.document.needs_password and not self._unlock(session, interactive):
             session.close()
             return False
 
-        self.close_document()
-        self._session = session
-        self.setWindowTitle(f"{session.title} - {APP_NAME}")
+        tab = DocumentTab(session, self.tabs)
+        tab.page_view.current_page_changed.connect(self._on_view_page_changed)
+        tab.page_view.zoom_step_requested.connect(
+            lambda step: self.zoom_in() if step > 0 else self.zoom_out()
+        )
+        tab.page_view.selection_changed.connect(lambda _has: self._update_controls())
+        index = self.tabs.addTab(tab, session.title)
+        self.tabs.setTabToolTip(index, str(path))
+        self._stack.setCurrentWidget(self.tabs)
+        self.tabs.setCurrentIndex(index)
         session.set_zoom(min(self._fit_width_zoom(), DEFAULT_MAX_OPEN_ZOOM))
-        self.page_view.set_document(session.document, session.zoom)
-        self._update_controls()
+        tab.show_document()
+        self._remember_recent(path)
+        self._on_tab_changed(index)
         self.statusBar().showMessage(f"Opened {path}", 4000)
         return True
 
@@ -175,88 +284,226 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, APP_NAME, "Incorrect password.")
         return False
 
+    def close_tab(self, index: int) -> None:
+        """Close the tab at ``index``."""
+        widget = self.tabs.widget(index)
+        if not isinstance(widget, DocumentTab):
+            return
+        self.tabs.removeTab(index)
+        if self.side_panel_tab() is widget:
+            self.side_panel.set_document(None)
+        widget.close_document()
+        widget.deleteLater()
+        if self.tabs.count() == 0:
+            self._stack.setCurrentIndex(0)
+            self.find_bar.close_bar()
+            self._on_tab_changed(-1)
+
+    def side_panel_tab(self) -> DocumentTab | None:
+        """Tab the side panel is showing (the active tab)."""
+        return self.current_tab
+
     def close_document(self) -> None:
-        """Close the current document, if any."""
-        if self._session is not None:
-            self._session.close()
-            self._session = None
-        self.setWindowTitle(APP_NAME)
-        self.page_view.clear_page("Open a PDF with File > Open or drag one here.")
-        self._update_controls()
+        """Close the active tab."""
+        if self.tabs.currentIndex() >= 0:
+            self.close_tab(self.tabs.currentIndex())
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt name)
-        """Release the document and stop rendering when the window closes."""
-        self.close_document()
-        self.page_view.shutdown()
+        """Close every tab and stop background threads."""
+        while self.tabs.count():
+            self.close_tab(0)
+        self.side_panel.shutdown()
         super().closeEvent(event)
 
-    # ----- navigation and zoom ---------------------------------------------
+    def _cycle_tab(self, step: int) -> None:
+        if self.tabs.count() > 1:
+            self.tabs.setCurrentIndex((self.tabs.currentIndex() + step) % self.tabs.count())
+
+    def _on_tab_changed(self, _index: int) -> None:
+        tab = self.current_tab
+        self.side_panel.set_document(tab)
+        if tab is not None:
+            self.setWindowTitle(f"{tab.session.title} - {APP_NAME}")
+            if self.find_bar.isVisible():
+                self._show_find_status(tab.search)
+        else:
+            self.setWindowTitle(APP_NAME)
+        self._update_controls()
+
+    # ----- recent files ------------------------------------------------------------
+
+    def recent_files(self) -> list[str]:
+        """Recently opened files, newest first."""
+        value = self._settings.value("recent_files", [])
+        if isinstance(value, str):
+            return [value]
+        return [str(v) for v in value] if isinstance(value, list) else []
+
+    def _remember_recent(self, path: Path) -> None:
+        entry = str(path.resolve())
+        items = [p for p in self.recent_files() if p != entry]
+        self._settings.setValue("recent_files", [entry, *items][:MAX_RECENT_FILES])
+        self._settings.setValue("last_dir", str(path.resolve().parent))
+
+    def _forget_recent(self, path: Path) -> None:
+        entry = str(path.resolve())
+        self._settings.setValue("recent_files", [p for p in self.recent_files() if p != entry])
+
+    def _fill_recent_menu(self) -> None:
+        self.recent_menu.clear()
+        files = self.recent_files()
+        if not files:
+            none = self.recent_menu.addAction("(none)")
+            none.setEnabled(False)
+            return
+        for i, entry in enumerate(files, start=1):
+            action = self.recent_menu.addAction(f"&{i % 10}  {entry}")
+            action.triggered.connect(lambda _checked=False, p=entry: self.open_path(Path(p)))
+        self.recent_menu.addSeparator()
+        self.recent_menu.addAction(
+            "Clear List", lambda: self._settings.setValue("recent_files", [])
+        )
+
+    # ----- navigation and zoom --------------------------------------------------------
 
     def go_to_page(self, index: int) -> None:
-        """Show page ``index`` (0-based)."""
-        if self._session is None:
+        """Scroll the active tab to page ``index`` (0-based)."""
+        tab = self.current_tab
+        if tab is None:
             return
-        self._session.go_to(index)
-        self.page_view.scroll_to_page(self._session.current_page)
+        tab.session.go_to(index)
+        tab.page_view.scroll_to_page(tab.session.current_page)
         self._update_controls()
 
     def next_page(self) -> None:
         """Show the next page."""
-        if self._session is not None:
-            self.go_to_page(self._session.current_page + 1)
+        if self.session is not None:
+            self.go_to_page(self.session.current_page + 1)
 
     def previous_page(self) -> None:
         """Show the previous page."""
-        if self._session is not None:
-            self.go_to_page(self._session.current_page - 1)
+        if self.session is not None:
+            self.go_to_page(self.session.current_page - 1)
 
     def last_page(self) -> None:
         """Show the last page."""
-        if self._session is not None:
-            self.go_to_page(self._session.page_count - 1)
+        if self.session is not None:
+            self.go_to_page(self.session.page_count - 1)
 
     def set_zoom(self, zoom: float) -> None:
-        """Set zoom factor."""
-        if self._session is None:
+        """Set the active tab's zoom factor."""
+        tab = self.current_tab
+        if tab is None:
             return
-        self._session.set_zoom(zoom)
-        self.page_view.set_zoom(self._session.zoom)
+        tab.session.set_zoom(zoom)
+        tab.page_view.set_zoom(tab.session.zoom)
         self._update_controls()
 
     def zoom_in(self) -> None:
         """Zoom in one step."""
-        if self._session is not None:
-            self.set_zoom(self._session.zoom * 1.25)
+        if self.session is not None:
+            self.set_zoom(self.session.zoom * 1.25)
 
     def zoom_out(self) -> None:
         """Zoom out one step."""
-        if self._session is not None:
-            self.set_zoom(self._session.zoom / 1.25)
+        if self.session is not None:
+            self.set_zoom(self.session.zoom / 1.25)
 
     def _fit_width_zoom(self) -> float:
-        if self._session is None:
+        tab = self.current_tab
+        if tab is None:
             return 1.0
-        margin = 2 * MARGIN_PX + self.page_view.verticalScrollBar().sizeHint().width()
-        return self._session.fit_width_zoom(self.page_view.viewport().width() - margin)
+        view = tab.page_view
+        width = view.viewport().width() or self.tabs.width()
+        margin = 2 * MARGIN_PX + view.verticalScrollBar().sizeHint().width()
+        return tab.session.fit_width_zoom(width - margin)
 
     def fit_width(self) -> None:
         """Zoom so the current page fills the view width."""
-        if self._session is not None:
+        if self.current_tab is not None:
             self.set_zoom(self._fit_width_zoom())
 
     def _on_view_page_changed(self, index: int) -> None:
-        if self._session is not None:
-            self._session.go_to(index)
+        tab = self.current_tab
+        if tab is not None and self.sender() is tab.page_view:
+            tab.session.go_to(index)
+            self.side_panel.set_current_page(index)
             self._update_controls()
 
     def _on_page_spin(self, value: int) -> None:
-        if self._session is not None and value - 1 != self._session.current_page:
+        if self.session is not None and value - 1 != self.session.current_page:
             self.go_to_page(value - 1)
 
-    # ----- controls -------------------------------------------------------------
+    # ----- copy and find ---------------------------------------------------------------
+
+    def copy_selection(self) -> None:
+        """Copy selected text to the clipboard."""
+        view = self.page_view
+        if view is None:
+            return
+        text = view.selected_text()
+        if text:
+            QApplication.clipboard().setText(text)
+            self.statusBar().showMessage(f"Copied {len(text):,} characters", 3000)
+
+    def select_all(self) -> None:
+        """Select all text in the active document."""
+        if self.page_view is not None:
+            self.page_view.select_all()
+            self._update_controls()
+
+    def open_find(self) -> None:
+        """Show the find bar, pre-filled with the selection if short."""
+        selected = self.page_view.selected_text() if self.page_view else ""
+        self.find_bar.open_bar(selected if 0 < len(selected) <= 80 and "\n" not in selected else "")
+
+    def _find(self, term: str, *, forward: bool) -> None:
+        tab = self.current_tab
+        if tab is None:
+            return
+        term = term.strip()
+        if not term:
+            self._clear_find()
+            return
+        if tab.search is None or tab.search.term != term:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                tab.search = SearchResults.run(
+                    tab.session.document, term, start_page=tab.session.current_page
+                )
+            finally:
+                QApplication.restoreOverrideCursor()
+            hit = tab.search.current_hit()
+        else:
+            hit = tab.search.next() if forward else tab.search.previous()
+        tab.page_view.set_search(tab.search)
+        if hit is not None:
+            tab.page_view.scroll_to_box(hit.page, hit.box)
+        self._show_find_status(tab.search)
+
+    def _find_again(self, forward: bool) -> None:
+        if not self.find_bar.isVisible():
+            self.open_find()
+        self._find(self.find_bar.edit.text(), forward=forward)
+
+    def _show_find_status(self, results: SearchResults | None) -> None:
+        if results is None:
+            self.find_bar.set_status("")
+        elif results.count == 0:
+            self.find_bar.set_status("No matches")
+        else:
+            self.find_bar.set_status(f"{results.current + 1} of {results.count}")
+
+    def _clear_find(self) -> None:
+        for tab in self._tabs():
+            tab.search = None
+            tab.page_view.set_search(None)
+
+    # ----- controls ----------------------------------------------------------------------
 
     def _update_controls(self) -> None:
-        has_doc = self._session is not None
+        tab = self.current_tab
+        has_doc = tab is not None
         for act in (
             self.act_close,
             self.act_prev,
@@ -267,15 +514,21 @@ class MainWindow(QMainWindow):
             self.act_zoom_out,
             self.act_zoom_100,
             self.act_fit_width,
+            self.act_select_all,
+            self.act_find,
+            self.act_find_next,
+            self.act_find_prev,
         ):
             act.setEnabled(has_doc)
+        self.act_copy.setEnabled(has_doc and tab is not None and tab.page_view.has_selection())
         self._page_spin.setEnabled(has_doc)
         self._page_spin.blockSignals(True)
-        if self._session is not None:
-            self._page_spin.setMaximum(max(1, self._session.page_count))
-            self._page_spin.setValue(self._session.current_page + 1)
-            self._page_total.setText(f" of {self._session.page_count} ")
-            self._zoom_label.setText(f"{round(self._session.zoom * 100)}%")
+        if tab is not None:
+            session = tab.session
+            self._page_spin.setMaximum(max(1, session.page_count))
+            self._page_spin.setValue(session.current_page + 1)
+            self._page_total.setText(f" of {session.page_count} ")
+            self._zoom_label.setText(f"{round(session.zoom * 100)}%")
         else:
             self._page_spin.setMaximum(1)
             self._page_spin.setValue(1)
@@ -283,7 +536,7 @@ class MainWindow(QMainWindow):
             self._zoom_label.setText("100%")
         self._page_spin.blockSignals(False)
 
-    # ----- drag and drop -------------------------------------------------------
+    # ----- drag and drop --------------------------------------------------------------------
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802 (Qt name)
         """Accept drags that carry a local .pdf file."""
@@ -292,15 +545,16 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 (Qt name)
-        """Open the first dropped .pdf file."""
+        """Open every dropped .pdf file."""
+        opened = False
         for url in event.mimeData().urls():
             local = url.toLocalFile()
             if url.isLocalFile() and local.lower().endswith(".pdf"):
-                self.open_path(Path(local))
-                event.acceptProposedAction()
-                return
+                opened = self.open_path(Path(local)) or opened
+        if opened:
+            event.acceptProposedAction()
 
-    # ----- help ------------------------------------------------------------------
+    # ----- help -------------------------------------------------------------------------------
 
     def show_about(self) -> None:
         """Show version and license information."""

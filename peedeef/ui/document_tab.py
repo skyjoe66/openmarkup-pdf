@@ -1,0 +1,35 @@
+"""One open document: its session, page view and per-document UI state."""
+
+from __future__ import annotations
+
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+from peedeef.core.search import SearchResults
+from peedeef.core.session import DocumentSession
+from peedeef.ui.page_view import PageView
+
+
+class DocumentTab(QWidget):
+    """Tab page holding a ``PageView`` for one ``DocumentSession``."""
+
+    def __init__(self, session: DocumentSession, parent: QWidget | None = None) -> None:
+        """Create the tab and its page view."""
+        super().__init__(parent)
+        self.session = session
+        self.page_view = PageView(self)
+        self.search: SearchResults | None = None
+        # Thumbnails are kept per tab so switching tabs does not re-render them.
+        self.thumbnails: dict[int, QIcon] = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.page_view)
+
+    def show_document(self) -> None:
+        """Load the session's document into the page view."""
+        self.page_view.set_document(self.session.document, self.session.zoom)
+
+    def close_document(self) -> None:
+        """Stop rendering and release the document."""
+        self.page_view.shutdown()
+        self.session.close()

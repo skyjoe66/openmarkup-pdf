@@ -42,6 +42,48 @@ class RenderedPage:
     samples: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class Box:
+    """Rectangle in page display coordinates (points, origin top-left, rotation applied)."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    def intersects(self, other: Box) -> bool:
+        """True if the two boxes overlap."""
+        return (
+            self.x0 < other.x1 and other.x0 < self.x1 and self.y0 < other.y1 and other.y0 < self.y1
+        )
+
+    def contains(self, x: float, y: float) -> bool:
+        """True if point ``(x, y)`` lies inside the box."""
+        return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
+
+
+@dataclass(frozen=True, slots=True)
+class Word:
+    """One word of page text, in reading order.
+
+    ``line_key`` is unique per text line on the page; a change in it marks a
+    line break when copying text.
+    """
+
+    box: Box
+    text: str
+    line_key: tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class OutlineItem:
+    """One bookmark. ``page`` is 0-based, or -1 if it points nowhere in this file."""
+
+    level: int
+    title: str
+    page: int
+
+
 class PdfDocument(Protocol):
     """An open PDF document."""
 
@@ -79,6 +121,18 @@ class PdfDocument(Protocol):
 
     def render_page(self, index: int, zoom: float) -> RenderedPage:
         """Render page ``index`` at ``zoom`` (1.0 = 72 dpi)."""
+        ...
+
+    def words(self, index: int) -> list[Word]:
+        """Return the words on page ``index`` in reading order."""
+        ...
+
+    def search(self, index: int, term: str) -> list[Box]:
+        """Return boxes of case-insensitive matches of ``term`` on page ``index``."""
+        ...
+
+    def outline(self) -> list[OutlineItem]:
+        """Return the bookmark tree, flattened with levels starting at 1."""
         ...
 
     def metadata(self) -> dict[str, str]:

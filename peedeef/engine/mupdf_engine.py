@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pymupdf
 
-from peedeef.engine.base import EngineError, PageSize, RenderedPage
+from peedeef.engine.base import Box, EngineError, OutlineItem, PageSize, RenderedPage, Word
 
 # Hard upper bound on rendered bitmap size, to keep a mistaken zoom level
 # from allocating gigabytes. 12000 px is about A4 width at 1000 dpi.
@@ -20,6 +20,12 @@ MAX_RENDER_EDGE_PX = 12000
 # MuPDF is not safe for concurrent use. Every PyMuPDF call in PeeDeeF goes
 # through this lock, so the UI thread and the render thread never overlap.
 ENGINE_LOCK = threading.RLock()
+
+
+def _box(rect: pymupdf.Rect) -> Box:
+    """Convert a (possibly un-normalised) PyMuPDF rect to a ``Box``."""
+    r = pymupdf.Rect(rect).normalize()
+    return Box(float(r.x0), float(r.y0), float(r.x1), float(r.y1))
 
 
 class MuPdfDocument:
@@ -109,6 +115,44 @@ class MuPdfDocument:
             stride=int(pix.stride),
             samples=bytes(pix.samples),
         )
+
+    def words(self, index: int) -> list[Word]:
+        """Return page words in reading order, in display coordinates."""
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            page = self._doc[index]
+            matrix = page.rotation_matrix
+            raw = page.get_text("words", sort=False)
+            return [
+                Word(
+                    box=_box(pymupdf.Rect(w[:4]) * matrix),
+                    text=str(w[4]),
+                    line_key=(int(w[5]), int(w[6])),
+                )
+                for w in raw
+            ]
+
+    def search(self, index: int, term: str) -> list[Box]:
+        """Return case-insensitive matches of ``term`` on a page."""
+        if not term.strip():
+            return []
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            page = self._doc[index]
+            matrix = page.rotation_matrix
+            return [_box(r * matrix) for r in page.search_for(term)]
+
+    def outline(self) -> list[OutlineItem]:
+        """Return bookmarks; PyMuPDF pages are 1-based, ours are 0-based."""
+        with ENGINE_LOCK:
+            self._check_open()
+            toc = self._doc.get_toc(simple=True)
+        return [
+            OutlineItem(level=int(lvl), title=str(title), page=int(pg) - 1)
+            for lvl, title, pg in toc
+        ]
 
     def metadata(self) -> dict[str, str]:
         """Return non-empty metadata fields."""

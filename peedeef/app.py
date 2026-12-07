@@ -13,7 +13,7 @@ from peedeef.ui.main_window import MainWindow
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Start PeeDeeF. ``argv[1]``, if given, is a PDF to open."""
+    """Start PeeDeeF. Any further arguments are PDFs to open in tabs."""
     args = list(sys.argv if argv is None else argv)
     app = QApplication.instance() or QApplication(args)
     assert isinstance(app, QApplication)
@@ -23,8 +23,8 @@ def main(argv: list[str] | None = None) -> int:
 
     window = MainWindow(MuPdfEngine())
     window.show()
-    if len(args) > 1:
-        window.open_path(Path(args[1]))
+    for arg in args[1:]:
+        window.open_path(Path(arg))
     return app.exec()
 
 

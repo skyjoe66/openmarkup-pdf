@@ -32,6 +32,13 @@ def make_pdf(path: Path, pages: int = 3, password: str | None = None) -> Path:
 
 
 @pytest.fixture
+def settings(tmp_path: Path):  # noqa: ANN201
+    from PySide6.QtCore import QSettings
+
+    return QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+
+
+@pytest.fixture
 def sample_pdf(tmp_path: Path) -> Path:
     return make_pdf(tmp_path / "sample.pdf")
 

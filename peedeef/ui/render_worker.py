@@ -29,7 +29,7 @@ class RenderWorker(QObject):
     (the view scrolled or zoomed since) are dropped unrendered.
     """
 
-    rendered = Signal(int, int, float, object)  # doc_id, index, scale, RenderedPage
+    rendered = Signal(object, int, float, object)  # doc_id, index, scale, RenderedPage
 
     def __init__(self) -> None:
         """Start the worker thread."""

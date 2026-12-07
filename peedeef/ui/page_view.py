@@ -9,18 +9,31 @@ from __future__ import annotations
 
 from itertools import count
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPaintEvent, QResizeEvent, QWheelEvent
+from PySide6.QtCore import QPoint, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QResizeEvent,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import QAbstractScrollArea, QWidget
 
 from peedeef.core.layout import MARGIN_PX, PageLayout
 from peedeef.core.render_cache import RenderCache
-from peedeef.engine.base import PageSize, PdfDocument, RenderedPage
+from peedeef.core.search import SearchResults
+from peedeef.core.selection import Selection, nearest_word
+from peedeef.engine.base import Box, EngineError, PageSize, PdfDocument, RenderedPage, Word
 from peedeef.ui.render_worker import RenderRequest, RenderWorker
 
 BACKGROUND = QColor("#5f6368")
 SHADOW = QColor(0, 0, 0, 70)
 TEXT = QColor("#e8eaed")
+SELECTION_COLOR = QColor(0, 120, 215, 80)
+HIT_COLOR = QColor(255, 210, 0, 110)
+CURRENT_HIT_COLOR = QColor(255, 120, 0, 140)
 PREFETCH_PAGES = 1
 SCROLL_STEP_PX = 60
 
@@ -36,6 +49,7 @@ class PageView(QAbstractScrollArea):
 
     current_page_changed = Signal(int)
     zoom_step_requested = Signal(int)  # +1 zoom in, -1 zoom out (Ctrl+wheel)
+    selection_changed = Signal(bool)  # True if any text is selected
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create an empty view and its render thread."""
@@ -49,6 +63,11 @@ class PageView(QAbstractScrollArea):
         self._generation = 0
         self._current = 0
         self._message = "Open a PDF with File > Open or drag one here."
+        self._words: dict[int, list[Word]] = {}
+        self._selection: Selection | None = None
+        self._dragging = False
+        self._search: SearchResults | None = None
+        self.viewport().setMouseTracking(True)
         self._worker = RenderWorker()
         self._worker.rendered.connect(self._on_rendered)
         self.verticalScrollBar().valueChanged.connect(self._on_scrolled)
@@ -67,6 +86,9 @@ class PageView(QAbstractScrollArea):
         self._sizes = document.page_sizes()
         self._zoom = zoom
         self._current = 0
+        self._words = {}
+        self._selection = None
+        self._search = None
         self._relayout()
         self.verticalScrollBar().setValue(0)
         self._schedule()
@@ -77,6 +99,9 @@ class PageView(QAbstractScrollArea):
         self._cache.drop_document(self._doc_id)
         self._doc = None
         self._sizes = []
+        self._words = {}
+        self._selection = None
+        self._search = None
         self._message = message
         self._relayout()
         self.viewport().update()
@@ -118,6 +143,146 @@ class PageView(QAbstractScrollArea):
         index = max(0, min(index, len(self._sizes) - 1))
         self.verticalScrollBar().setValue(round(self._layout.page_rect(index).y - MARGIN_PX / 2))
         self._set_current(index)
+
+    def scroll_to_box(self, page: int, box: Box) -> None:
+        """Scroll so ``box`` on ``page`` is visible, about a third of the way down."""
+        if not self.has_page():
+            return
+        r = self._layout.page_rect(page)
+        y = r.y + box.y0 * self._zoom - self.viewport().height() / 3
+        self.verticalScrollBar().setValue(round(y))
+        x = r.x + box.x0 * self._zoom
+        hbar = self.horizontalScrollBar()
+        if not hbar.value() <= x <= hbar.value() + self.viewport().width() - 40:
+            hbar.setValue(round(x - self.viewport().width() / 3))
+        self.viewport().update()
+
+    # ----- text, selection, search -------------------------------------------
+
+    def words(self, page: int) -> list[Word]:
+        """Words on ``page``, cached after the first request."""
+        if self._doc is None:
+            return []
+        if page not in self._words:
+            try:
+                self._words[page] = self._doc.words(page)
+            except EngineError:
+                self._words[page] = []
+        return self._words[page]
+
+    def has_selection(self) -> bool:
+        """True if any text is selected."""
+        return self._selection is not None and bool(self.selected_text())
+
+    def selected_text(self) -> str:
+        """The selected text, or an empty string."""
+        if self._selection is None:
+            return ""
+        return self._selection.text(self.words)
+
+    def select_all(self) -> None:
+        """Select every word in the document."""
+        if not self.has_page():
+            return
+        pages_with_words = [i for i in range(len(self._sizes)) if self.words(i)]
+        if not pages_with_words:
+            return
+        first, last = pages_with_words[0], pages_with_words[-1]
+        self._selection = Selection((first, 0), (last, len(self.words(last)) - 1))
+        self.selection_changed.emit(True)
+        self.viewport().update()
+
+    def clear_selection(self) -> None:
+        """Remove the selection."""
+        if self._selection is not None:
+            self._selection = None
+            self.selection_changed.emit(False)
+            self.viewport().update()
+
+    def set_search(self, results: SearchResults | None) -> None:
+        """Show (or with ``None`` hide) search hit highlights."""
+        self._search = results
+        self.viewport().update()
+
+    def _page_point(self, pos: QPoint) -> tuple[int, float, float] | None:
+        """Map a viewport position to ``(page, x, y)`` in page points, if on a page."""
+        if not self.has_page():
+            return None
+        x = pos.x() + self.horizontalScrollBar().value()
+        y = pos.y() + self.verticalScrollBar().value()
+        page = self._layout.page_at(y)
+        r = self._layout.page_rect(page)
+        if not (r.x <= x <= r.x + r.width and r.y <= y <= r.bottom):
+            return None
+        return page, (x - r.x) / self._zoom, (y - r.y) / self._zoom
+
+    def _word_at(self, pos: QPoint) -> tuple[int, int] | None:
+        hit = self._page_point(pos)
+        if hit is None:
+            return None
+        page, x, y = hit
+        index = nearest_word(self.words(page), x, y)
+        return None if index is None else (page, index)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
+        """Start a text selection."""
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        pos = self._word_at(event.position().toPoint())
+        had = self._selection is not None
+        self._selection = Selection(pos, pos) if pos is not None else None
+        self._dragging = pos is not None
+        if had:
+            self.selection_changed.emit(False)
+        self.viewport().update()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
+        """Extend the selection while dragging; show a text cursor over words."""
+        point = event.position().toPoint()
+        if self._dragging and self._selection is not None:
+            pos = self._word_at(point)
+            if pos is not None and pos != self._selection.focus:
+                self._selection.focus = pos
+                self.viewport().update()
+            # Auto-scroll when dragging past the edges.
+            if point.y() > self.viewport().height():
+                self.verticalScrollBar().setValue(self.verticalScrollBar().value() + 20)
+            elif point.y() < 0:
+                self.verticalScrollBar().setValue(self.verticalScrollBar().value() - 20)
+            return
+        hit = self._page_point(point)
+        over_text = hit is not None and any(
+            w.box.contains(hit[1], hit[2]) for w in self.words(hit[0])
+        )
+        self.viewport().setCursor(
+            Qt.CursorShape.IBeamCursor if over_text else Qt.CursorShape.ArrowCursor
+        )
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
+        """Finish the selection. A click without a drag selects nothing."""
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseReleaseEvent(event)
+            return
+        self._dragging = False
+        sel = self._selection
+        if sel is not None and sel.anchor == sel.focus:
+            # Single click: keep one word selected only if the click is on it.
+            hit = self._page_point(event.position().toPoint())
+            words = self.words(sel.anchor[0])
+            on_word = hit is not None and words[sel.anchor[1]].box.contains(hit[1], hit[2])
+            if not on_word:
+                self._selection = None
+        self.selection_changed.emit(self._selection is not None)
+        self.viewport().update()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
+        """Double-click selects the word under the cursor."""
+        pos = self._word_at(event.position().toPoint())
+        if pos is not None:
+            self._selection = Selection(pos, pos)
+            self.selection_changed.emit(True)
+            self.viewport().update()
 
     def shutdown(self) -> None:
         """Stop the render thread. Call before the widget is destroyed."""
@@ -219,4 +384,20 @@ class PageView(QAbstractScrollArea):
                 page = self._cache.best_for(self._doc_id, index)
             if page is not None:
                 painter.drawImage(target, _to_qimage(page))
+            self._paint_overlays(painter, index, target)
         painter.end()
+
+    def _paint_overlays(self, painter: QPainter, index: int, target: QRectF) -> None:
+        z = self._zoom
+
+        def to_view(b: Box) -> QRectF:
+            return QRectF(
+                target.x() + b.x0 * z, target.y() + b.y0 * z, (b.x1 - b.x0) * z, (b.y1 - b.y0) * z
+            )
+
+        if self._search is not None:
+            for box, is_current in self._search.on_page(index):
+                painter.fillRect(to_view(box), CURRENT_HIT_COLOR if is_current else HIT_COLOR)
+        if self._selection is not None:
+            for box in self._selection.boxes(index, self.words(index)):
+                painter.fillRect(to_view(box), SELECTION_COLOR)
