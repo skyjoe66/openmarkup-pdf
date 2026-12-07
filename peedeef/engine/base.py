@@ -8,6 +8,7 @@ another engine means writing a new implementation of ``PdfEngine`` and
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -84,6 +85,33 @@ class OutlineItem:
     page: int
 
 
+Color = tuple[float, float, float]  # RGB, each 0.0 to 1.0
+
+
+class AnnotKind(StrEnum):
+    """Annotation types PeeDeeF creates and edits. Others show as OTHER."""
+
+    HIGHLIGHT = "highlight"
+    UNDERLINE = "underline"
+    STRIKEOUT = "strikeout"
+    NOTE = "note"
+    OTHER = "other"
+
+
+@dataclass(frozen=True, slots=True)
+class Annotation:
+    """An annotation on a page. ``id`` is stable for the life of the open file."""
+
+    id: int
+    page: int
+    kind: AnnotKind
+    box: Box
+    color: Color | None
+    contents: str
+    author: str
+    modified: str
+
+
 class PdfDocument(Protocol):
     """An open PDF document."""
 
@@ -137,6 +165,76 @@ class PdfDocument(Protocol):
 
     def metadata(self) -> dict[str, str]:
         """Return document metadata such as title and author."""
+        ...
+
+    # ----- annotations (each change is one undo step) -----
+
+    def annotations(self, index: int) -> list[Annotation]:
+        """Return annotations on page ``index`` in display coordinates."""
+        ...
+
+    def add_markup(
+        self, index: int, kind: AnnotKind, boxes: list[Box], color: Color, author: str
+    ) -> int:
+        """Add a highlight, underline or strikeout over ``boxes``. Return its id."""
+        ...
+
+    def add_note(self, index: int, x: float, y: float, text: str, color: Color, author: str) -> int:
+        """Add a sticky note with its icon at ``(x, y)``. Return its id."""
+        ...
+
+    def update_annotation(
+        self, index: int, annot_id: int, *, color: Color | None = None, contents: str | None = None
+    ) -> None:
+        """Change an annotation's colour and/or text."""
+        ...
+
+    def delete_annotation(self, index: int, annot_id: int) -> None:
+        """Remove an annotation."""
+        ...
+
+    # ----- undo journal -----
+
+    @property
+    def can_undo(self) -> bool:
+        """True if there is an edit to undo."""
+        ...
+
+    @property
+    def can_redo(self) -> bool:
+        """True if there is an undone edit to redo."""
+        ...
+
+    @property
+    def edit_position(self) -> int:
+        """Number of edits currently applied (moves back on undo)."""
+        ...
+
+    def undo(self) -> None:
+        """Undo the last edit."""
+        ...
+
+    def redo(self) -> None:
+        """Redo the last undone edit."""
+        ...
+
+    # ----- saving -----
+
+    @property
+    def can_save_in_place(self) -> bool:
+        """True if ``save()`` can write back to the original file."""
+        ...
+
+    def save(self) -> None:
+        """Append changes to the original file (incremental save)."""
+        ...
+
+    def save_as(self, path: Path) -> None:
+        """Write a complete, compacted copy to a new file."""
+        ...
+
+    def to_bytes(self) -> bytes:
+        """Return the document with current changes as PDF bytes."""
         ...
 
     def close(self) -> None:

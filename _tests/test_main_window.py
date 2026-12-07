@@ -1,40 +1,27 @@
 from pathlib import Path
 
 from conftest import make_pdf
-from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
-from peedeef.engine.mupdf_engine import MuPdfEngine
-from peedeef.ui.main_window import MainWindow
 
-
-def _window(qtbot: QtBot, settings: QSettings) -> MainWindow:
-    w = MainWindow(MuPdfEngine(), settings)
-    qtbot.addWidget(w)
-    w.resize(1000, 750)
-    w.show()
-    qtbot.waitExposed(w)
-    return w
-
-
-def test_starts_empty(qtbot: QtBot, settings: QSettings) -> None:
-    w = _window(qtbot, settings)
+def test_starts_empty(qtbot: QtBot, window_factory) -> None:
+    w = window_factory()
     assert w.session is None
     assert w.page_view is None
     assert not w.act_next.isEnabled()
 
 
-def test_opens_pdf(qtbot: QtBot, settings: QSettings, sample_pdf: Path) -> None:
-    w = _window(qtbot, settings)
+def test_opens_pdf(qtbot: QtBot, window_factory, sample_pdf: Path) -> None:
+    w = window_factory()
     assert w.open_path(sample_pdf, interactive=False)
     assert w.session is not None and w.session.current_page == 0
     assert w.page_view is not None and w.page_view.has_page()
     assert "PeeDeeF test document" in w.windowTitle()
 
 
-def test_page_navigation(qtbot: QtBot, settings: QSettings, sample_pdf: Path) -> None:
-    w = _window(qtbot, settings)
+def test_page_navigation(qtbot: QtBot, window_factory, sample_pdf: Path) -> None:
+    w = window_factory()
     w.open_path(sample_pdf, interactive=False)
     w.act_next.trigger()
     w.act_next.trigger()
@@ -43,18 +30,18 @@ def test_page_navigation(qtbot: QtBot, settings: QSettings, sample_pdf: Path) ->
     assert w.session.current_page == 0
 
 
-def test_bad_file_fails_quietly(qtbot: QtBot, settings: QSettings, tmp_path: Path) -> None:
+def test_bad_file_fails_quietly(qtbot: QtBot, window_factory, tmp_path: Path) -> None:
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"nope")
-    w = _window(qtbot, settings)
+    w = window_factory()
     assert not w.open_path(bad, interactive=False)
     assert w.session is None
 
 
-def test_tabs_and_close(qtbot: QtBot, settings: QSettings, tmp_path: Path) -> None:
+def test_tabs_and_close(qtbot: QtBot, window_factory, tmp_path: Path) -> None:
     a = make_pdf(tmp_path / "a.pdf", pages=2)
     b = make_pdf(tmp_path / "b.pdf", pages=4)
-    w = _window(qtbot, settings)
+    w = window_factory()
     w.open_path(a, interactive=False)
     w.open_path(b, interactive=False)
     assert w.tabs.count() == 2
@@ -67,18 +54,18 @@ def test_tabs_and_close(qtbot: QtBot, settings: QSettings, tmp_path: Path) -> No
     assert w.session is None
 
 
-def test_recent_files(qtbot: QtBot, settings: QSettings, tmp_path: Path) -> None:
+def test_recent_files(qtbot: QtBot, window_factory, tmp_path: Path) -> None:
     a = make_pdf(tmp_path / "a.pdf")
     b = make_pdf(tmp_path / "b.pdf")
-    w = _window(qtbot, settings)
+    w = window_factory()
     w.open_path(a, interactive=False)
     w.open_path(b, interactive=False)
     assert w.recent_files() == [str(b.resolve()), str(a.resolve())]
 
 
-def test_find_next_and_previous(qtbot: QtBot, settings: QSettings, tmp_path: Path) -> None:
+def test_find_next_and_previous(qtbot: QtBot, window_factory, tmp_path: Path) -> None:
     pdf = make_pdf(tmp_path / "five.pdf", pages=5)  # each page says "Page N of 5"
-    w = _window(qtbot, settings)
+    w = window_factory()
     w.open_path(pdf, interactive=False)
     w.open_find()
     w.find_bar.edit.setText("of 5")
@@ -96,9 +83,9 @@ def test_find_next_and_previous(qtbot: QtBot, settings: QSettings, tmp_path: Pat
     assert w.find_bar.status.text() == "No matches"
 
 
-def test_select_all_and_copy(qtbot: QtBot, settings: QSettings, tmp_path: Path) -> None:
+def test_select_all_and_copy(qtbot: QtBot, window_factory, tmp_path: Path) -> None:
     pdf = make_pdf(tmp_path / "two.pdf", pages=2)
-    w = _window(qtbot, settings)
+    w = window_factory()
     w.open_path(pdf, interactive=False)
     w.act_select_all.trigger()
     assert w.act_copy.isEnabled()
@@ -106,9 +93,9 @@ def test_select_all_and_copy(qtbot: QtBot, settings: QSettings, tmp_path: Path) 
     assert QApplication.clipboard().text() == "Page 1 of 2\n\nPage 2 of 2"
 
 
-def test_thumbnails_render(qtbot: QtBot, settings: QSettings, tmp_path: Path) -> None:
+def test_thumbnails_render(qtbot: QtBot, window_factory, tmp_path: Path) -> None:
     pdf = make_pdf(tmp_path / "six.pdf", pages=6)
-    w = _window(qtbot, settings)
+    w = window_factory()
     w.open_path(pdf, interactive=False)
     assert w.side_panel.thumbs.count() == 6
     tab = w.current_tab

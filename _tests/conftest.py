@@ -39,6 +39,28 @@ def settings(tmp_path: Path):  # noqa: ANN201
 
 
 @pytest.fixture
+def window_factory(qtbot, settings, tmp_path: Path):  # noqa: ANN001, ANN201
+    """Create a shown MainWindow with isolated settings and recovery folder."""
+    from peedeef.core.recovery import RecoveryStore
+    from peedeef.engine.mupdf_engine import MuPdfEngine
+    from peedeef.ui.main_window import MainWindow
+
+    def make(recovery_dir: Path | None = None) -> MainWindow:
+        store = RecoveryStore(recovery_dir or tmp_path / "recovery")
+        w = MainWindow(MuPdfEngine(), settings, store)
+        w.ask_save_changes = lambda _name: "discard"
+        w.prompt_text = lambda _title, initial: initial
+        w.choose_save_path = lambda _name: None
+        qtbot.addWidget(w)
+        w.resize(1000, 750)
+        w.show()
+        qtbot.waitExposed(w)
+        return w
+
+    return make
+
+
+@pytest.fixture
 def sample_pdf(tmp_path: Path) -> Path:
     return make_pdf(tmp_path / "sample.pdf")
 

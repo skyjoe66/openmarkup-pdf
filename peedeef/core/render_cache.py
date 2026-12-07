@@ -55,6 +55,11 @@ class RenderCache:
             _key, evicted = self._items.popitem(last=False)
             self._used -= len(evicted.samples)
 
+    def drop_pages(self, doc_id: int, pages: set[int] | None) -> None:
+        """Remove renders of ``pages`` (all pages if ``None``) of one document."""
+        for key in [k for k in self._items if k[0] == doc_id and (pages is None or k[1] in pages)]:
+            self._used -= len(self._items.pop(key).samples)
+
     def drop_document(self, doc_id: int) -> None:
         """Remove every entry for one document."""
         for key in [k for k in self._items if k[0] == doc_id]:

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from peedeef.engine.base import EngineError, RenderedPage
+from peedeef.engine.base import Annotation, AnnotKind, EngineError, RenderedPage
 from peedeef.ui.document_tab import DocumentTab
 from peedeef.ui.render_worker import RenderRequest, RenderWorker
 
@@ -27,6 +27,8 @@ class SidePanel(QDockWidget):
     """Dockable panel: Pages (thumbnails) and Bookmarks."""
 
     page_requested = Signal(int)
+    annotation_clicked = Signal(object)  # Annotation
+    annotation_activated = Signal(object)  # Annotation (double-click)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Build empty thumbnail and bookmark views."""
@@ -56,9 +58,21 @@ class SidePanel(QDockWidget):
         self.bookmarks.setHeaderHidden(True)
         self.bookmarks.itemClicked.connect(self._on_bookmark)
 
-        tabs = QTabWidget()
+        self.comments = QTreeWidget()
+        self.comments.setHeaderLabels(["Page", "Type", "Comment"])
+        self.comments.setRootIsDecorated(False)
+        self.comments.setColumnWidth(0, 44)
+        self.comments.setColumnWidth(1, 80)
+        self.comments.itemClicked.connect(self._on_comment_clicked)
+        self.comments.itemDoubleClicked.connect(
+            lambda item, _col: self.annotation_activated.emit(item.data(0, PAGE_ROLE))
+        )
+
+        self.tab_widget = QTabWidget()
+        tabs = self.tab_widget
         tabs.addTab(self.thumbs, "Pages")
         tabs.addTab(self.bookmarks, "Bookmarks")
+        tabs.addTab(self.comments, "Comments")
         self.setWidget(tabs)
         self.setMinimumWidth(THUMB_WIDTH_PX + 60)
 
@@ -68,6 +82,7 @@ class SidePanel(QDockWidget):
         self._generation += 1
         self.thumbs.clear()
         self.bookmarks.clear()
+        self.comments.clear()
         if tab is None:
             self._worker.submit([], self._generation)
             return
@@ -79,6 +94,7 @@ class SidePanel(QDockWidget):
             item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
             self.thumbs.addItem(item)
         self._fill_bookmarks(tab)
+        self.refresh_comments()
         missing = [i for i in range(tab.session.page_count) if i not in tab.thumbnails]
         sizes = doc.page_sizes()
         requests = [
@@ -96,6 +112,39 @@ class SidePanel(QDockWidget):
         if item is not None:
             self.thumbs.setCurrentItem(item)
             self.thumbs.scrollToItem(item)
+
+    def refresh_comments(self) -> None:
+        """Rebuild the comments list from the document."""
+        self.comments.clear()
+        if self._tab is None:
+            return
+        try:
+            annots = self._tab.session.editor.all_annotations()
+        except EngineError:
+            annots = []
+        for annot in annots:
+            if annot.kind == AnnotKind.OTHER:
+                continue
+            text = annot.contents.replace("\n", " ")
+            if not text and self._tab is not None:
+                text = self._covered_text(annot)
+            item = QTreeWidgetItem([str(annot.page + 1), annot.kind.value.title(), text])
+            item.setToolTip(2, f"{annot.author}\n{annot.contents}".strip())
+            item.setData(0, PAGE_ROLE, annot)
+            self.comments.addTopLevelItem(item)
+
+    def _covered_text(self, annot: Annotation) -> str:
+        """Words under a highlight, for annotations with no comment text."""
+        if self._tab is None:
+            return ""
+        words = self._tab.page_view.words(annot.page)
+        inside = [w.text for w in words if annot.box.intersects(w.box)]
+        return " ".join(inside)[:120]
+
+    def _on_comment_clicked(self, item: QTreeWidgetItem) -> None:
+        annot = item.data(0, PAGE_ROLE)
+        if isinstance(annot, Annotation):
+            self.annotation_clicked.emit(annot)
 
     def shutdown(self) -> None:
         """Stop the thumbnail thread."""

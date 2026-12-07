@@ -21,6 +21,9 @@ class DocumentTab(QWidget):
         self.search: SearchResults | None = None
         # Thumbnails are kept per tab so switching tabs does not re-render them.
         self.thumbnails: dict[int, QIcon] = {}
+        # Key for this tab's autosave copy: the file path, or a unique name.
+        path = session.document.path
+        self.recovery_key = str(path.resolve()) if path else f"untitled:{id(self)}"
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.page_view)

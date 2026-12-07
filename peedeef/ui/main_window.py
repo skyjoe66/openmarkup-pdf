@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import getpass
+from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtCore import QPoint, QSettings, QStandardPaths, Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QIcon,
+    QKeySequence,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -24,10 +36,12 @@ from PySide6.QtWidgets import (
 )
 
 from peedeef import APP_NAME, __version__
+from peedeef.core.editing import PALETTE
 from peedeef.core.layout import MARGIN_PX
+from peedeef.core.recovery import RecoveryStore
 from peedeef.core.search import SearchResults
 from peedeef.core.session import DocumentSession
-from peedeef.engine.base import EngineError, PdfEngine
+from peedeef.engine.base import Annotation, AnnotKind, Color, EngineError, PdfEngine
 from peedeef.ui.document_tab import DocumentTab
 from peedeef.ui.find_bar import FindBar
 from peedeef.ui.page_view import PageView
@@ -37,6 +51,27 @@ from peedeef.ui.side_panel import SidePanel
 DEFAULT_MAX_OPEN_ZOOM = 1.5
 MAX_RECENT_FILES = 10
 EMPTY_MESSAGE = "Open a PDF with File > Open, or drag one here."
+AUTOSAVE_INTERVAL_MS = 60_000
+
+# Answers from the unsaved-changes prompt.
+SAVE, DISCARD, CANCEL = "save", "discard", "cancel"
+
+
+def _swatch(color: Color) -> QIcon:
+    pix = QPixmap(14, 14)
+    pix.fill(QColor.fromRgbF(*color))
+    return QIcon(pix)
+
+
+def _entry_name(original: str) -> str:
+    """Display name for a recovery entry: the file name, or Untitled."""
+    return "Untitled" if original.startswith("untitled:") else Path(original).name
+
+
+def default_recovery_store() -> RecoveryStore:
+    """Recovery folder under the user's local app data."""
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
+    return RecoveryStore(Path(base or Path.home() / ".peedeef") / "recovery")
 
 
 class MainWindow(QMainWindow):
@@ -46,12 +81,21 @@ class MainWindow(QMainWindow):
         self,
         engine: PdfEngine,
         settings: QSettings | None = None,
+        recovery: RecoveryStore | None = None,
         parent: QWidget | None = None,
     ) -> None:
-        """Build the window around a PDF engine and a settings store."""
+        """Build the window around a PDF engine, settings and an autosave store."""
         super().__init__(parent)
         self._engine = engine
         self._settings = settings if settings is not None else QSettings(APP_NAME, APP_NAME)
+        self._recovery = recovery if recovery is not None else default_recovery_store()
+        self.author = str(self._settings.value("author", "") or getpass.getuser())
+        self._color: Color | None = None  # None means each type's default colour
+
+        # Dialog hooks. Tests replace these so no modal dialog blocks them.
+        self.ask_save_changes: Callable[[str], str] = self._dialog_save_changes
+        self.prompt_text: Callable[[str, str], str | None] = self._dialog_text
+        self.choose_save_path: Callable[[str], Path | None] = self._dialog_save_path
 
         self.setWindowTitle(APP_NAME)
         self.resize(1200, 900)
@@ -86,6 +130,8 @@ class MainWindow(QMainWindow):
 
         self.side_panel = SidePanel(self)
         self.side_panel.page_requested.connect(self.go_to_page)
+        self.side_panel.annotation_clicked.connect(self._reveal_annotation)
+        self.side_panel.annotation_activated.connect(self.edit_annotation_text)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_panel)
 
         self._page_spin = QSpinBox(self)
@@ -100,6 +146,11 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._build_toolbar()
         self._update_controls()
+
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(AUTOSAVE_INTERVAL_MS)
+        self._autosave_timer.timeout.connect(self.autosave)
+        self._autosave_timer.start()
 
     # ----- active tab -----------------------------------------------------------
 
@@ -138,6 +189,36 @@ class MainWindow(QMainWindow):
     def _build_actions(self) -> None:
         std = QKeySequence.StandardKey
         self.act_open = self._action("&Open...", QKeySequence(std.Open), self.open_dialog)
+        self.act_save = self._action("&Save", QKeySequence(std.Save), lambda: self.save())
+        self.act_save_as = self._action("Save &As...", "Ctrl+Shift+S", lambda: self.save_as())
+        self.act_undo = self._action("&Undo", QKeySequence(std.Undo), self.undo)
+        self.act_redo = self._action("&Redo", "Ctrl+Y", self.redo)
+        self.act_redo.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self.act_highlight = self._action(
+            "&Highlight", "Ctrl+Shift+H", lambda: self.markup(AnnotKind.HIGHLIGHT)
+        )
+        self.act_underline = self._action(
+            "&Underline", "Ctrl+Shift+U", lambda: self.markup(AnnotKind.UNDERLINE)
+        )
+        self.act_strikeout = self._action(
+            "&Strikeout", "Ctrl+Shift+X", lambda: self.markup(AnnotKind.STRIKEOUT)
+        )
+        self.act_note = self._action("Add &Note", "Ctrl+Shift+N", self._toggle_note_mode)
+        self.act_note.setCheckable(True)
+        self.act_edit_annot = self._action("&Edit Comment...", None, self._edit_selected)
+        self.act_delete_annot = self._action("&Delete Comment", "Delete", self.delete_annotation)
+        self.color_menu = QMenu("&Color", self)
+        group = QActionGroup(self)
+        auto = self.color_menu.addAction("Default for each type")
+        auto.setCheckable(True)
+        auto.setChecked(True)
+        auto.triggered.connect(lambda: self.set_color(None))
+        group.addAction(auto)
+        for name, color in PALETTE.items():
+            act = self.color_menu.addAction(_swatch(color), name)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _c=False, col=color: self.set_color(col))
+            group.addAction(act)
         self.act_close = self._action("&Close", QKeySequence(std.Close), self.close_document)
         self.act_exit = self._action("E&xit", QKeySequence(std.Quit), self.close)
         self.act_copy = self._action("&Copy", QKeySequence(std.Copy), self.copy_selection)
@@ -173,11 +254,13 @@ class MainWindow(QMainWindow):
         self.recent_menu = QMenu("Open &Recent", self)
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         file_menu.addMenu(self.recent_menu)
-        file_menu.addAction(self.act_close)
+        file_menu.addActions([self.act_save, self.act_save_as, self.act_close])
         file_menu.addSeparator()
         file_menu.addAction(self.act_exit)
 
         edit_menu = bar.addMenu("&Edit")
+        edit_menu.addActions([self.act_undo, self.act_redo])
+        edit_menu.addSeparator()
         edit_menu.addActions([self.act_copy, self.act_select_all])
         edit_menu.addSeparator()
         edit_menu.addActions([self.act_find, self.act_find_next, self.act_find_prev])
@@ -188,6 +271,13 @@ class MainWindow(QMainWindow):
         )
         view_menu.addSeparator()
         view_menu.addAction(self.act_panel)
+
+        comment_menu = bar.addMenu("&Comment")
+        comment_menu.addActions([self.act_highlight, self.act_underline, self.act_strikeout])
+        comment_menu.addAction(self.act_note)
+        comment_menu.addMenu(self.color_menu)
+        comment_menu.addSeparator()
+        comment_menu.addActions([self.act_edit_annot, self.act_delete_annot])
 
         go_menu = bar.addMenu("&Go")
         go_menu.addActions([self.act_first, self.act_prev, self.act_next, self.act_last])
@@ -202,6 +292,7 @@ class MainWindow(QMainWindow):
         tb.setObjectName("MainToolbar")
         tb.setMovable(False)
         tb.addAction(self.act_open)
+        tb.addAction(self.act_save)
         tb.addAction(self.act_panel)
         tb.addSeparator()
         tb.addAction(self.act_prev)
@@ -216,6 +307,16 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.act_find)
         self.addToolBar(tb)
+
+        cb = QToolBar("Comment", self)
+        cb.setObjectName("CommentToolbar")
+        cb.setMovable(False)
+        cb.addActions([self.act_highlight, self.act_underline, self.act_strikeout, self.act_note])
+        color_action = self.color_menu.menuAction()
+        cb.addAction(color_action)
+        cb.addSeparator()
+        cb.addActions([self.act_undo, self.act_redo])
+        self.addToolBar(cb)
 
     # ----- opening and closing ------------------------------------------------------
 
@@ -238,7 +339,7 @@ class MainWindow(QMainWindow):
                 self.tabs.setCurrentWidget(tab)
                 return True
         try:
-            session = DocumentSession.open(self._engine, path)
+            session = DocumentSession.open(self._engine, path, self.author)
         except EngineError as exc:
             if interactive:
                 QMessageBox.warning(self, APP_NAME, str(exc))
@@ -250,22 +351,31 @@ class MainWindow(QMainWindow):
             session.close()
             return False
 
+        self._add_tab(session, tooltip=str(path))
+        self._remember_recent(path)
+        self.statusBar().showMessage(f"Opened {path}", 4000)
+        return True
+
+    def _add_tab(self, session: DocumentSession, tooltip: str) -> DocumentTab:
         tab = DocumentTab(session, self.tabs)
-        tab.page_view.current_page_changed.connect(self._on_view_page_changed)
-        tab.page_view.zoom_step_requested.connect(
+        view = tab.page_view
+        view.current_page_changed.connect(self._on_view_page_changed)
+        view.zoom_step_requested.connect(
             lambda step: self.zoom_in() if step > 0 else self.zoom_out()
         )
-        tab.page_view.selection_changed.connect(lambda _has: self._update_controls())
-        index = self.tabs.addTab(tab, session.title)
-        self.tabs.setTabToolTip(index, str(path))
+        view.selection_changed.connect(lambda _has: self._update_controls())
+        view.annotation_selected.connect(lambda _a: self._update_controls())
+        view.annotation_activated.connect(self.edit_annotation_text)
+        view.note_requested.connect(self._place_note)
+        view.context_requested.connect(self._show_context_menu)
+        index = self.tabs.addTab(tab, session.file_label)
+        self.tabs.setTabToolTip(index, tooltip)
         self._stack.setCurrentWidget(self.tabs)
         self.tabs.setCurrentIndex(index)
         session.set_zoom(min(self._fit_width_zoom(), DEFAULT_MAX_OPEN_ZOOM))
         tab.show_document()
-        self._remember_recent(path)
         self._on_tab_changed(index)
-        self.statusBar().showMessage(f"Opened {path}", 4000)
-        return True
+        return tab
 
     def _unlock(self, session: DocumentSession, interactive: bool) -> bool:
         if not interactive:
@@ -284,11 +394,17 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, APP_NAME, "Incorrect password.")
         return False
 
-    def close_tab(self, index: int) -> None:
-        """Close the tab at ``index``."""
+    def close_tab(self, index: int) -> bool:
+        """Close the tab at ``index``, asking about unsaved changes. Return False if cancelled."""
         widget = self.tabs.widget(index)
         if not isinstance(widget, DocumentTab):
-            return
+            return True
+        if widget.session.editor.dirty:
+            self.tabs.setCurrentIndex(index)
+            answer = self.ask_save_changes(widget.session.file_label)
+            if answer == CANCEL or (answer == SAVE and not self.save(widget)):
+                return False
+        self._recovery.remove(widget.recovery_key)
         self.tabs.removeTab(index)
         if self.side_panel_tab() is widget:
             self.side_panel.set_document(None)
@@ -298,6 +414,7 @@ class MainWindow(QMainWindow):
             self._stack.setCurrentIndex(0)
             self.find_bar.close_bar()
             self._on_tab_changed(-1)
+        return True
 
     def side_panel_tab(self) -> DocumentTab | None:
         """Tab the side panel is showing (the active tab)."""
@@ -309,9 +426,12 @@ class MainWindow(QMainWindow):
             self.close_tab(self.tabs.currentIndex())
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt name)
-        """Close every tab and stop background threads."""
+        """Close every tab (asking about unsaved changes) and stop background threads."""
         while self.tabs.count():
-            self.close_tab(0)
+            if not self.close_tab(0):
+                event.ignore()
+                return
+        self._autosave_timer.stop()
         self.side_panel.shutdown()
         super().closeEvent(event)
 
@@ -323,7 +443,7 @@ class MainWindow(QMainWindow):
         tab = self.current_tab
         self.side_panel.set_document(tab)
         if tab is not None:
-            self.setWindowTitle(f"{tab.session.title} - {APP_NAME}")
+            self._refresh_titles()
             if self.find_bar.isVisible():
                 self._show_find_status(tab.search)
         else:
@@ -499,6 +619,279 @@ class MainWindow(QMainWindow):
             tab.search = None
             tab.page_view.set_search(None)
 
+    # ----- comments and annotations ------------------------------------------------------
+
+    def set_color(self, color: Color | None) -> None:
+        """Colour for new markups and notes; ``None`` uses each type's default."""
+        self._color = color
+
+    def markup(self, kind: AnnotKind) -> None:
+        """Highlight, underline or strike out the selected text."""
+        tab = self.current_tab
+        if tab is None or tab.page_view.selection is None:
+            self.statusBar().showMessage("Select some text first.", 3000)
+            return
+        try:
+            pages = tab.session.editor.markup_selection(
+                tab.page_view.selection, tab.page_view.words, kind, self._color
+            )
+        except EngineError as exc:
+            self.statusBar().showMessage(str(exc), 6000)
+            return
+        tab.page_view.clear_selection()
+        self._after_edit(tab, set(pages))
+
+    def _toggle_note_mode(self) -> None:
+        tab = self.current_tab
+        if tab is None:
+            self.act_note.setChecked(False)
+            return
+        tab.page_view.note_mode = self.act_note.isChecked()
+        if tab.page_view.note_mode:
+            self.statusBar().showMessage("Click on the page where the note should go.", 5000)
+
+    def _place_note(self, page: int, x: float, y: float) -> None:
+        tab = self.current_tab
+        self.act_note.setChecked(False)
+        if tab is None:
+            return
+        tab.page_view.note_mode = False
+        text = self.prompt_text("Add Note", "")
+        if text is None:
+            return
+        try:
+            tab.session.editor.add_note(page, x, y, text, self._color)
+        except EngineError as exc:
+            self.statusBar().showMessage(str(exc), 6000)
+            return
+        self._after_edit(tab, {page})
+
+    def _selected_annotation(self) -> Annotation | None:
+        view = self.page_view
+        return view.selected_annotation if view is not None else None
+
+    def _edit_selected(self) -> None:
+        annot = self._selected_annotation()
+        if annot is not None:
+            self.edit_annotation_text(annot)
+
+    def edit_annotation_text(self, annot: Annotation) -> None:
+        """Edit the comment text of ``annot``."""
+        tab = self.current_tab
+        if tab is None or not isinstance(annot, Annotation):
+            return
+        text = self.prompt_text("Edit Comment", annot.contents)
+        if text is None or text == annot.contents:
+            return
+        tab.session.editor.set_text(annot, text)
+        self._after_edit(tab, {annot.page})
+
+    def recolor_annotation(self, color: Color) -> None:
+        """Change the colour of the selected annotation."""
+        tab, annot = self.current_tab, self._selected_annotation()
+        if tab is None or annot is None:
+            return
+        tab.session.editor.set_color(annot, color)
+        self._after_edit(tab, {annot.page})
+
+    def delete_annotation(self) -> None:
+        """Delete the selected annotation."""
+        tab, annot = self.current_tab, self._selected_annotation()
+        if tab is None or annot is None:
+            return
+        tab.session.editor.delete(annot)
+        tab.page_view.select_annotation(None)
+        self._after_edit(tab, {annot.page})
+
+    def _reveal_annotation(self, annot: Annotation) -> None:
+        tab = self.current_tab
+        if tab is None:
+            return
+        tab.page_view.scroll_to_box(annot.page, annot.box)
+        tab.page_view.select_annotation(annot)
+
+    def undo(self) -> None:
+        """Undo the last edit in the active document."""
+        tab = self.current_tab
+        if tab is not None and tab.session.editor.can_undo:
+            tab.session.editor.undo()
+            self._after_edit(tab, None)
+
+    def redo(self) -> None:
+        """Redo the last undone edit in the active document."""
+        tab = self.current_tab
+        if tab is not None and tab.session.editor.can_redo:
+            tab.session.editor.redo()
+            self._after_edit(tab, None)
+
+    def _after_edit(self, tab: DocumentTab, pages: set[int] | None) -> None:
+        tab.page_view.invalidate(pages)
+        self.side_panel.refresh_comments()
+        for page in pages if pages is not None else range(tab.session.page_count):
+            tab.thumbnails.pop(page, None)
+        self._refresh_titles()
+        self._update_controls()
+
+    def _show_context_menu(self, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        if self._selected_annotation() is not None:
+            menu.addAction(self.act_edit_annot)
+            colors = menu.addMenu("Color")
+            for name, color in PALETTE.items():
+                colors.addAction(
+                    _swatch(color), name, lambda col=color: self.recolor_annotation(col)
+                )
+            menu.addSeparator()
+            menu.addAction(self.act_delete_annot)
+        elif self.page_view is not None and self.page_view.has_selection():
+            menu.addActions([self.act_copy])
+            menu.addSeparator()
+            menu.addActions([self.act_highlight, self.act_underline, self.act_strikeout])
+        else:
+            menu.addAction(self.act_note)
+            menu.addAction(self.act_select_all)
+        menu.exec(global_pos)
+
+    # ----- saving and recovery ----------------------------------------------------------------
+
+    def save(self, tab: DocumentTab | None = None) -> bool:
+        """Save ``tab`` (default: active) in place, or via Save As if needed."""
+        tab = tab or self.current_tab
+        if tab is None:
+            return False
+        doc = tab.session.document
+        if not doc.can_save_in_place:
+            return self.save_as(tab)
+        try:
+            doc.save()
+        except EngineError as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return False
+        tab.session.editor.mark_saved()
+        self._recovery.remove(tab.recovery_key)
+        self._refresh_titles()
+        self.statusBar().showMessage(f"Saved {doc.path}", 4000)
+        return True
+
+    def save_as(self, tab: DocumentTab | None = None, path: Path | None = None) -> bool:
+        """Write a full copy to a new file and switch the tab to it."""
+        tab = tab or self.current_tab
+        if tab is None:
+            return False
+        if path is None:
+            path = self.choose_save_path(tab.session.file_label)
+            if path is None:
+                return False
+        try:
+            tab.session.document.save_as(path)
+            new_session = DocumentSession.open(self._engine, path, self.author)
+        except EngineError as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return False
+        # Swap the tab onto the new file. Undo history starts fresh.
+        old_key, page, zoom = tab.recovery_key, tab.session.current_page, tab.session.zoom
+        tab.page_view.set_document(new_session.document, zoom)
+        tab.session.close()
+        tab.session = new_session
+        new_session.set_zoom(zoom)
+        tab.recovery_key = str(path.resolve())
+        tab.thumbnails.clear()
+        self._recovery.remove(old_key)
+        index = self.tabs.indexOf(tab)
+        self.tabs.setTabToolTip(index, str(path))
+        self._remember_recent(path)
+        self.side_panel.set_document(self.current_tab)
+        self.go_to_page(page)
+        self._refresh_titles()
+        self.statusBar().showMessage(f"Saved {path}", 4000)
+        return True
+
+    def autosave(self) -> int:
+        """Write recovery copies of documents with unsaved changes. Return how many."""
+        count = 0
+        for tab in self._tabs():
+            if tab.session.editor.dirty:
+                try:
+                    self._recovery.save(tab.recovery_key, tab.session.document.to_bytes())
+                    count += 1
+                except (EngineError, OSError) as exc:
+                    self.statusBar().showMessage(f"Autosave failed: {exc}", 6000)
+        return count
+
+    def offer_recovery(self, *, interactive: bool = True) -> int:
+        """Reopen autosaved documents from a previous session. Return how many."""
+        entries = self._recovery.entries()
+        if not entries:
+            return 0
+        if interactive:
+            names = "\n".join(_entry_name(e.original) for e in entries)
+            answer = QMessageBox.question(
+                self,
+                APP_NAME,
+                "PeeDeeF closed with unsaved changes in these documents:\n\n"
+                f"{names}\n\nRecover them?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                for entry in entries:
+                    self._recovery.discard(entry)
+                return 0
+        restored = 0
+        for entry in entries:
+            try:
+                doc = self._engine.open_bytes(entry.pdf_path.read_bytes())
+            except (EngineError, OSError):
+                self._recovery.discard(entry)
+                continue
+            session = DocumentSession(doc, self.author)
+            session.display_name = f"Recovered - {_entry_name(entry.original)}"
+            session.editor.mark_dirty()
+            tab = self._add_tab(session, tooltip=f"Recovered copy of {entry.original}")
+            tab.recovery_key = entry.original
+            restored += 1
+        self._refresh_titles()
+        return restored
+
+    def _refresh_titles(self) -> None:
+        for each in self._tabs():
+            mark = " *" if each.session.editor.dirty else ""
+            self.tabs.setTabText(self.tabs.indexOf(each), each.session.file_label + mark)
+        tab = self.current_tab
+        if tab is None:
+            self.setWindowTitle(APP_NAME)
+        else:
+            mark = "* " if tab.session.editor.dirty else ""
+            self.setWindowTitle(f"{mark}{tab.session.title} - {APP_NAME}")
+
+    # ----- dialogs (replaceable in tests) ------------------------------------------------------
+
+    def _dialog_save_changes(self, name: str) -> str:
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setText(f"Save changes to {name}?")
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        result = box.exec()
+        if result == QMessageBox.StandardButton.Save:
+            return SAVE
+        if result == QMessageBox.StandardButton.Discard:
+            return DISCARD
+        return CANCEL
+
+    def _dialog_text(self, title: str, initial: str) -> str | None:
+        text, ok = QInputDialog.getMultiLineText(self, title, "Comment:", initial)
+        return text if ok else None
+
+    def _dialog_save_path(self, suggested: str) -> Path | None:
+        start = Path(str(self._settings.value("last_dir", ""))) / suggested
+        path, _ = QFileDialog.getSaveFileName(self, "Save As", str(start), "PDF files (*.pdf)")
+        if not path:
+            return None
+        return Path(path if path.lower().endswith(".pdf") else f"{path}.pdf")
+
     # ----- controls ----------------------------------------------------------------------
 
     def _update_controls(self) -> None:
@@ -520,7 +913,18 @@ class MainWindow(QMainWindow):
             self.act_find_prev,
         ):
             act.setEnabled(has_doc)
-        self.act_copy.setEnabled(has_doc and tab is not None and tab.page_view.has_selection())
+        has_sel = tab is not None and tab.page_view.has_selection()
+        has_annot = tab is not None and tab.page_view.selected_annotation is not None
+        self.act_copy.setEnabled(has_sel)
+        for act in (self.act_highlight, self.act_underline, self.act_strikeout):
+            act.setEnabled(has_sel)
+        self.act_note.setEnabled(has_doc)
+        self.act_edit_annot.setEnabled(has_annot)
+        self.act_delete_annot.setEnabled(has_annot)
+        self.act_save.setEnabled(has_doc)
+        self.act_save_as.setEnabled(has_doc)
+        self.act_undo.setEnabled(tab is not None and tab.session.editor.can_undo)
+        self.act_redo.setEnabled(tab is not None and tab.session.editor.can_redo)
         self._page_spin.setEnabled(has_doc)
         self._page_spin.blockSignals(True)
         if tab is not None:

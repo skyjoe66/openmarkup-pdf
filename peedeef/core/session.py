@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from peedeef.core.editing import Editor
 from peedeef.engine.base import PdfDocument, PdfEngine, RenderedPage
 
 MIN_ZOOM = 0.1
@@ -18,16 +19,19 @@ ZOOM_STEP = 1.25
 class DocumentSession:
     """State for one open PDF."""
 
-    def __init__(self, document: PdfDocument) -> None:
+    def __init__(self, document: PdfDocument, author: str = "") -> None:
         """Start a session on an already-open document."""
         self._doc = document
+        self.editor = Editor(document, author)
+        # Name shown for documents with no file yet (for example a recovered copy).
+        self.display_name: str | None = None
         self._page = 0
         self._zoom = 1.0
 
     @classmethod
-    def open(cls, engine: PdfEngine, path: Path) -> DocumentSession:
+    def open(cls, engine: PdfEngine, path: Path, author: str = "") -> DocumentSession:
         """Open ``path`` with ``engine`` and start a session on it."""
-        return cls(engine.open(path))
+        return cls(engine.open(path), author)
 
     @property
     def document(self) -> PdfDocument:
@@ -37,10 +41,19 @@ class DocumentSession:
     @property
     def title(self) -> str:
         """Title for the window: metadata title, else file name."""
+        if self.display_name:
+            return self.display_name
         meta_title = self._doc.metadata().get("title", "").strip()
         if meta_title:
             return meta_title
         return self._doc.path.name if self._doc.path else "Untitled"
+
+    @property
+    def file_label(self) -> str:
+        """Short label for a tab: the file name, or the display name."""
+        if self._doc.path is not None:
+            return self._doc.path.name
+        return self.display_name or "Untitled"
 
     @property
     def page_count(self) -> int:

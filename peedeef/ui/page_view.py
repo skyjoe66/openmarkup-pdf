@@ -12,10 +12,12 @@ from itertools import count
 from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
+    QContextMenuEvent,
     QImage,
     QMouseEvent,
     QPainter,
     QPaintEvent,
+    QPen,
     QResizeEvent,
     QWheelEvent,
 )
@@ -25,7 +27,15 @@ from peedeef.core.layout import MARGIN_PX, PageLayout
 from peedeef.core.render_cache import RenderCache
 from peedeef.core.search import SearchResults
 from peedeef.core.selection import Selection, nearest_word
-from peedeef.engine.base import Box, EngineError, PageSize, PdfDocument, RenderedPage, Word
+from peedeef.engine.base import (
+    Annotation,
+    Box,
+    EngineError,
+    PageSize,
+    PdfDocument,
+    RenderedPage,
+    Word,
+)
 from peedeef.ui.render_worker import RenderRequest, RenderWorker
 
 BACKGROUND = QColor("#5f6368")
@@ -34,6 +44,8 @@ TEXT = QColor("#e8eaed")
 SELECTION_COLOR = QColor(0, 120, 215, 80)
 HIT_COLOR = QColor(255, 210, 0, 110)
 CURRENT_HIT_COLOR = QColor(255, 120, 0, 140)
+ANNOT_OUTLINE = QColor(0, 90, 200)
+DRAG_THRESHOLD_PX = 4
 PREFETCH_PAGES = 1
 SCROLL_STEP_PX = 60
 
@@ -50,6 +62,10 @@ class PageView(QAbstractScrollArea):
     current_page_changed = Signal(int)
     zoom_step_requested = Signal(int)  # +1 zoom in, -1 zoom out (Ctrl+wheel)
     selection_changed = Signal(bool)  # True if any text is selected
+    annotation_selected = Signal(object)  # Annotation | None
+    annotation_activated = Signal(object)  # Annotation double-clicked
+    note_requested = Signal(int, float, float)  # page, x, y in page points
+    context_requested = Signal(QPoint)  # global position for a context menu
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create an empty view and its render thread."""
@@ -67,6 +83,11 @@ class PageView(QAbstractScrollArea):
         self._selection: Selection | None = None
         self._dragging = False
         self._search: SearchResults | None = None
+        self._annots: dict[int, list[Annotation]] = {}
+        self._selected_annot: Annotation | None = None
+        self._pending_annot: Annotation | None = None
+        self._press_pos: QPoint | None = None
+        self.note_mode = False
         self.viewport().setMouseTracking(True)
         self._worker = RenderWorker()
         self._worker.rendered.connect(self._on_rendered)
@@ -87,6 +108,8 @@ class PageView(QAbstractScrollArea):
         self._zoom = zoom
         self._current = 0
         self._words = {}
+        self._annots = {}
+        self._selected_annot = None
         self._selection = None
         self._search = None
         self._relayout()
@@ -100,6 +123,8 @@ class PageView(QAbstractScrollArea):
         self._doc = None
         self._sizes = []
         self._words = {}
+        self._annots = {}
+        self._selected_annot = None
         self._selection = None
         self._search = None
         self._message = message
@@ -170,6 +195,63 @@ class PageView(QAbstractScrollArea):
                 self._words[page] = []
         return self._words[page]
 
+    @property
+    def selection(self) -> Selection | None:
+        """The current text selection."""
+        return self._selection
+
+    @property
+    def selected_annotation(self) -> Annotation | None:
+        """The annotation the user clicked, if any."""
+        return self._selected_annot
+
+    def annotations(self, page: int) -> list[Annotation]:
+        """Annotations on ``page``, cached until ``invalidate``."""
+        if self._doc is None:
+            return []
+        if page not in self._annots:
+            try:
+                self._annots[page] = self._doc.annotations(page)
+            except EngineError:
+                self._annots[page] = []
+        return self._annots[page]
+
+    def invalidate(self, pages: set[int] | None = None) -> None:
+        """Re-render ``pages`` (all if ``None``) after the document changed."""
+        self._cache.drop_pages(self._doc_id, pages)
+        if pages is None:
+            self._annots.clear()
+        else:
+            for page in pages:
+                self._annots.pop(page, None)
+        if self._selected_annot is not None:
+            still = [
+                a
+                for a in self.annotations(self._selected_annot.page)
+                if a.id == self._selected_annot.id
+            ]
+            self.select_annotation(still[0] if still else None)
+        self._schedule()
+        self.viewport().update()
+
+    def select_annotation(self, annot: Annotation | None) -> None:
+        """Select ``annot`` (or clear the selection with ``None``)."""
+        if annot != self._selected_annot:
+            self._selected_annot = annot
+            self.annotation_selected.emit(annot)
+            self.viewport().update()
+
+    def _annot_at(self, pos: QPoint) -> Annotation | None:
+        hit = self._page_point(pos)
+        if hit is None:
+            return None
+        page, x, y = hit
+        # Last drawn is on top, so search in reverse.
+        for annot in reversed(self.annotations(page)):
+            if annot.box.contains(x, y):
+                return annot
+        return None
+
     def has_selection(self) -> bool:
         """True if any text is selected."""
         return self._selection is not None and bool(self.selected_text())
@@ -225,11 +307,19 @@ class PageView(QAbstractScrollArea):
         return None if index is None else (page, index)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
-        """Start a text selection."""
+        """Place a note, pick an annotation, or start a text selection."""
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
-        pos = self._word_at(event.position().toPoint())
+        point = event.position().toPoint()
+        if self.note_mode:
+            hit = self._page_point(point)
+            if hit is not None:
+                self.note_requested.emit(*hit)
+            return
+        self._press_pos = point
+        self._pending_annot = self._annot_at(point)
+        pos = self._word_at(point)
         had = self._selection is not None
         self._selection = Selection(pos, pos) if pos is not None else None
         self._dragging = pos is not None
@@ -240,6 +330,12 @@ class PageView(QAbstractScrollArea):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
         """Extend the selection while dragging; show a text cursor over words."""
         point = event.position().toPoint()
+        if (
+            self._pending_annot is not None
+            and self._press_pos is not None
+            and (point - self._press_pos).manhattanLength() > DRAG_THRESHOLD_PX
+        ):
+            self._pending_annot = None  # It is a drag, so select text instead.
         if self._dragging and self._selection is not None:
             pos = self._word_at(point)
             if pos is not None and pos != self._selection.focus:
@@ -255,9 +351,15 @@ class PageView(QAbstractScrollArea):
         over_text = hit is not None and any(
             w.box.contains(hit[1], hit[2]) for w in self.words(hit[0])
         )
-        self.viewport().setCursor(
-            Qt.CursorShape.IBeamCursor if over_text else Qt.CursorShape.ArrowCursor
-        )
+        if self.note_mode:
+            shape = Qt.CursorShape.CrossCursor
+        elif self._annot_at(point) is not None:
+            shape = Qt.CursorShape.PointingHandCursor
+        elif over_text:
+            shape = Qt.CursorShape.IBeamCursor
+        else:
+            shape = Qt.CursorShape.ArrowCursor
+        self.viewport().setCursor(shape)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
         """Finish the selection. A click without a drag selects nothing."""
@@ -265,6 +367,15 @@ class PageView(QAbstractScrollArea):
             super().mouseReleaseEvent(event)
             return
         self._dragging = False
+        if self._pending_annot is not None:
+            # A click on an annotation selects it instead of text.
+            self.select_annotation(self._pending_annot)
+            self._pending_annot = None
+            self._selection = None
+            self.selection_changed.emit(False)
+            self.viewport().update()
+            return
+        self.select_annotation(None)
         sel = self._selection
         if sel is not None and sel.anchor == sel.focus:
             # Single click: keep one word selected only if the click is on it.
@@ -276,8 +387,22 @@ class PageView(QAbstractScrollArea):
         self.selection_changed.emit(self._selection is not None)
         self.viewport().update()
 
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802 (Qt name)
+        """Right-click: select the annotation under the cursor, then ask for a menu."""
+        annot = self._annot_at(event.pos())
+        if annot is not None:
+            self.select_annotation(annot)
+        elif self._selection is None:
+            self.select_annotation(None)
+        self.context_requested.emit(event.globalPos())
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
         """Double-click selects the word under the cursor."""
+        annot = self._annot_at(event.position().toPoint())
+        if annot is not None:
+            self.select_annotation(annot)
+            self.annotation_activated.emit(annot)
+            return
         pos = self._word_at(event.position().toPoint())
         if pos is not None:
             self._selection = Selection(pos, pos)
@@ -401,3 +526,9 @@ class PageView(QAbstractScrollArea):
         if self._selection is not None:
             for box in self._selection.boxes(index, self.words(index)):
                 painter.fillRect(to_view(box), SELECTION_COLOR)
+        annot = self._selected_annot
+        if annot is not None and annot.page == index:
+            pen = QPen(ANNOT_OUTLINE, 1.5, Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(to_view(annot.box).adjusted(-2, -2, 2, 2))

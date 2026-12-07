@@ -23,6 +23,7 @@ def main(argv: list[str] | None = None) -> int:
 
     window = MainWindow(MuPdfEngine())
     window.show()
+    window.offer_recovery()
     for arg in args[1:]:
         window.open_path(Path(arg))
     return app.exec()
