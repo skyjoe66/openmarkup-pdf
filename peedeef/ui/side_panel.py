@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDockWidget,
+    QLabel,
     QListView,
     QListWidget,
     QListWidgetItem,
@@ -94,6 +95,10 @@ class ThumbnailList(QListWidget):
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setInterval(40)
         self._scroll_timer.timeout.connect(self._auto_scroll)
+        # Semi-transparent copy of the dragged thumbnail that follows the pointer.
+        self._ghost = QLabel(self.viewport())
+        self._ghost.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._ghost.hide()
         self.setViewMode(QListView.ViewMode.IconMode)
         # Left to right with wrapping: one column when the panel is narrow,
         # more columns as it gets wider.
@@ -163,6 +168,7 @@ class ThumbnailList(QListWidget):
                 if not item.isSelected():
                     self.setCurrentItem(item)
                 self._drag_pages = self.selected_pages()
+                self._show_ghost(item, len(self._drag_pages))
                 self.viewport().setCursor(Qt.CursorShape.DragMoveCursor)
                 self._scroll_timer.start()
                 self._last_pos = pos
@@ -183,11 +189,31 @@ class ThumbnailList(QListWidget):
             return
         super().mouseReleaseEvent(event)
 
+    def _show_ghost(self, item: QListWidgetItem, count: int) -> None:
+        source = item.icon().pixmap(self.iconSize() * 0.6)
+        ghost = QPixmap(source.size())
+        ghost.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(ghost)
+        painter.setOpacity(0.7)
+        painter.drawPixmap(0, 0, source)
+        if count > 1:
+            painter.setOpacity(1.0)
+            painter.fillRect(0, 0, 28, 20, DROP_LINE)
+            painter.setPen(QColor("white"))
+            painter.drawText(0, 0, 28, 20, Qt.AlignmentFlag.AlignCenter, str(count))
+        painter.end()
+        self._ghost.setPixmap(ghost)
+        self._ghost.resize(ghost.size())
+        self._ghost.show()
+        self._ghost.raise_()
+
     def _update_drag(self, pos: QPoint) -> None:
         self._drop_row = self.drop_row(pos)
+        self._ghost.move(pos + QPoint(12, 12))
         self.viewport().update()
 
     def _end_drag(self) -> None:
+        self._ghost.hide()
         self._drag_pages = None
         self._drop_row = None
         self._scroll_timer.stop()
