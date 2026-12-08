@@ -16,11 +16,13 @@ import pymupdf
 from peedeef.engine.base import (
     Annotation,
     AnnotKind,
+    ApplyOptions,
     Box,
     Color,
     EngineError,
     OutlineItem,
     PageSize,
+    RedactionArea,
     RenderedPage,
     Word,
 )
@@ -39,13 +41,35 @@ _ANNOT_KIND = {
     pymupdf.PDF_ANNOT_UNDERLINE: AnnotKind.UNDERLINE,
     pymupdf.PDF_ANNOT_STRIKE_OUT: AnnotKind.STRIKEOUT,
     pymupdf.PDF_ANNOT_TEXT: AnnotKind.NOTE,
+    pymupdf.PDF_ANNOT_REDACT: AnnotKind.REDACT,
 }
+
+REDACT_FILL: tuple[float, float, float] = (0.0, 0.0, 0.0)
+REDACT_OUTLINE: tuple[float, float, float] = (0.85, 0.0, 0.0)
+# Image check: sample this many points per side inside each redacted area.
+IMAGE_SAMPLES = 16
+# Shrink areas by this many points before checking, so glyphs or pixels that
+# only touch the edge of a mark are not reported.
+EDGE_TOLERANCE = 1.0
 
 
 def _box(rect: pymupdf.Rect) -> Box:
     """Convert a (possibly un-normalised) PyMuPDF rect to a ``Box``."""
     r = pymupdf.Rect(rect).normalize()
     return Box(float(r.x0), float(r.y0), float(r.x1), float(r.y1))
+
+
+def _textpage(page: pymupdf.Page, flags: int = 0) -> pymupdf.TextPage:
+    """Extract a page's text with coordinates in display space (rotation applied).
+
+    ``Page.get_textpage`` briefly sets the page rotation to 0 and back, which
+    writes to the document. With the undo journal on, MuPDF refuses writes
+    outside an operation, so text reads on rotated pages would fail after the
+    first edit. The lower-level call reads without touching the page.
+    """
+    textpage = pymupdf.TextPage(page._get_textpage(None, flags=flags, matrix=pymupdf.Matrix(1, 1)))
+    textpage.parent = page
+    return textpage
 
 
 class MuPdfDocument:
@@ -57,6 +81,7 @@ class MuPdfDocument:
         self._path = path
         self._closed = False
         self._journal_on = False
+        self._redactions_applied = False
 
     @property
     def path(self) -> Path | None:
@@ -143,11 +168,10 @@ class MuPdfDocument:
             self._check_open()
             self._check_index(index)
             page = self._doc[index]
-            matrix = page.rotation_matrix
-            raw = page.get_text("words", sort=False)
+            raw = page.get_text("words", sort=False, textpage=_textpage(page))
             return [
                 Word(
-                    box=_box(pymupdf.Rect(w[:4]) * matrix),
+                    box=_box(pymupdf.Rect(w[:4])),
                     text=str(w[4]),
                     line_key=(int(w[5]), int(w[6])),
                 )
@@ -162,8 +186,7 @@ class MuPdfDocument:
             self._check_open()
             self._check_index(index)
             page = self._doc[index]
-            matrix = page.rotation_matrix
-            return [_box(r * matrix) for r in page.search_for(term)]
+            return [_box(r) for r in page.search_for(term, textpage=_textpage(page))]
 
     def outline(self) -> list[OutlineItem]:
         """Return bookmarks; PyMuPDF pages are 1-based, ours are 0-based."""
@@ -283,6 +306,206 @@ class MuPdfDocument:
             page = self._doc[index]
             page.delete_annot(self._find_annot(page, annot_id))
 
+    # ----- redaction -------------------------------------------------------------
+
+    def _page_rect(self, page: pymupdf.Page, box: Box) -> pymupdf.Rect:
+        """Convert a display-coordinate box to an un-rotated page rect."""
+        rect: pymupdf.Rect = pymupdf.Rect(box.x0, box.y0, box.x1, box.y1) * page.derotation_matrix
+        return rect.normalize()
+
+    def add_redaction(self, index: int, boxes: list[Box]) -> list[int]:
+        """Add one redaction mark per box, as a single undo step."""
+        boxes = [b for b in boxes if b.x1 - b.x0 > 0.5 and b.y1 - b.y0 > 0.5]
+        if not boxes:
+            raise EngineError("Nothing to mark for redaction")
+        with ENGINE_LOCK, self._edit("mark redaction"):
+            self._check_index(index)
+            page = self._doc[index]
+            ids = []
+            for box in boxes:
+                annot = page.add_redact_annot(self._page_rect(page, box), fill=REDACT_FILL)
+                annot.set_colors(stroke=REDACT_OUTLINE)
+                annot.update()
+                ids.append(int(annot.xref))
+            return ids
+
+    def _marks(self, page: pymupdf.Page) -> list[pymupdf.Annot]:
+        return [a for a in page.annots(types=[pymupdf.PDF_ANNOT_REDACT])]
+
+    def redaction_marks(self) -> list[RedactionArea]:
+        """Every unapplied redaction mark, in page order."""
+        with ENGINE_LOCK:
+            self._check_open()
+            result: list[RedactionArea] = []
+            for page in (self._doc[i] for i in range(self._doc.page_count)):
+                matrix = page.rotation_matrix
+                result.extend(
+                    RedactionArea(page.number, _box(a.rect * matrix)) for a in self._marks(page)
+                )
+            return result
+
+    def apply_redactions(self, options: ApplyOptions) -> list[RedactionArea]:
+        """Remove everything under each mark, then fill the area black."""
+        graphics = (
+            pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED
+            if options.remove_touching_graphics
+            else pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED
+        )
+        with ENGINE_LOCK:
+            areas = self.redaction_marks()
+            if not areas:
+                raise EngineError("There are no redaction marks to apply")
+            with self._edit("apply redactions"):
+                for number in sorted({a.page for a in areas}):
+                    page = self._doc[number]
+                    rects = [a.rect for a in self._marks(page)]
+
+                    def overlaps(r: pymupdf.Rect, rects: list[pymupdf.Rect] = rects) -> bool:
+                        return any(pymupdf.Rect(r).intersects(m) for m in rects)
+
+                    # Comments, links and form fields over a mark could carry the
+                    # same words, so they go too.
+                    for annot in list(page.annots()):
+                        if annot.type[0] != pymupdf.PDF_ANNOT_REDACT and overlaps(annot.rect):
+                            page.delete_annot(annot)
+                    for widget in list(page.widgets()):
+                        if overlaps(widget.rect):
+                            page.delete_widget(widget)
+                    for link in page.get_links():
+                        if overlaps(link["from"]):
+                            page.delete_link(link)
+                    try:
+                        page.apply_redactions(
+                            images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                            graphics=graphics,
+                            text=pymupdf.PDF_REDACT_TEXT_REMOVE,
+                        )
+                    except Exception as exc:
+                        raise EngineError(
+                            f"Could not apply redactions on page {number + 1}: {exc}"
+                        ) from exc
+                if options.remove_metadata:
+                    self._doc.set_metadata({})
+                    self._doc.del_xml_metadata()
+            self._redactions_applied = True
+            return areas
+
+    @property
+    def redactions_applied(self) -> bool:
+        """True once redactions were applied to this open document."""
+        return self._redactions_applied
+
+    def text_in_box(self, index: int, box: Box) -> str:
+        """Characters whose centre lies inside ``box`` (shrunk by the edge tolerance)."""
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            page = self._doc[index]
+            # Display coordinates on both sides: the text page is already rotated.
+            area = pymupdf.Rect(box.x0, box.y0, box.x1, box.y1) + (
+                EDGE_TOLERANCE,
+                EDGE_TOLERANCE,
+                -EDGE_TOLERANCE,
+                -EDGE_TOLERANCE,
+            )
+            found: list[str] = []
+            flags = pymupdf.TEXTFLAGS_RAWDICT
+            raw = page.get_text("rawdict", flags=flags, textpage=_textpage(page, flags))
+            for block in raw.get("blocks", []):
+                for line in block.get("lines", []):
+                    for span in line.get("spans", []):
+                        for char in span.get("chars", []):
+                            r = pymupdf.Rect(char["bbox"])
+                            centre = pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+                            if centre in area:
+                                found.append(str(char["c"]))
+            return "".join(found)
+
+    def page_text(self, index: int) -> str:
+        """All text on a page."""
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            page = self._doc[index]
+            return str(page.get_text(textpage=_textpage(page)))
+
+    def image_content_in_box(self, index: int, box: Box) -> int:
+        """Count images whose pixels inside ``box`` are not one uniform colour."""
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            page = self._doc[index]
+            area = self._page_rect(page, box) + (
+                EDGE_TOLERANCE,
+                EDGE_TOLERANCE,
+                -EDGE_TOLERANCE,
+                -EDGE_TOLERANCE,
+            )
+            if area.is_empty:
+                return 0
+            count = 0
+            for info in page.get_image_info(xrefs=True):
+                overlap = pymupdf.Rect(info["bbox"]) & area
+                if overlap.is_empty:
+                    continue
+                if not self._image_blank(info, overlap):
+                    count += 1
+            return count
+
+    def _image_blank(self, info: dict[str, object], overlap: pymupdf.Rect) -> bool:
+        """True if the image's pixels inside ``overlap`` are all one colour."""
+        xref = int(info.get("xref", 0) or 0)  # type: ignore[call-overload]
+        if xref <= 0:
+            return False  # Inline image: cannot inspect, so report it.
+        try:
+            pix = pymupdf.Pixmap(self._doc, xref)
+            if pix.alpha:
+                pix = pymupdf.Pixmap(pix, 0)
+            if pix.colorspace is None or pix.colorspace.n != 3:
+                pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        except Exception:
+            return False
+        inverse = ~pymupdf.Matrix(info["transform"])
+        seen: set[tuple[int, ...]] = set()
+        for i in range(IMAGE_SAMPLES):
+            for j in range(IMAGE_SAMPLES):
+                x = overlap.x0 + (i + 0.5) * overlap.width / IMAGE_SAMPLES
+                y = overlap.y0 + (j + 0.5) * overlap.height / IMAGE_SAMPLES
+                q = pymupdf.Point(x, y) * inverse
+                px = min(pix.width - 1, max(0, int(q.x * pix.width)))
+                py = min(pix.height - 1, max(0, int(q.y * pix.height)))
+                seen.add(tuple(pix.pixel(px, py)))
+                if len(seen) > 1:
+                    return False
+        return True
+
+    def graphics_in_box(self, index: int, box: Box) -> int:
+        """Count vector paths that overlap ``box``, ignoring the black redaction fill."""
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            page = self._doc[index]
+            mark = self._page_rect(page, box)
+            area = mark + (EDGE_TOLERANCE, EDGE_TOLERANCE, -EDGE_TOLERANCE, -EDGE_TOLERANCE)
+            loose = mark + (-EDGE_TOLERANCE, -EDGE_TOLERANCE, EDGE_TOLERANCE, EDGE_TOLERANCE)
+            count = 0
+            for path in page.get_drawings():
+                rect = pymupdf.Rect(path["rect"])
+                if not rect.intersects(area):
+                    continue
+                fill = path.get("fill")
+                is_fill = fill is not None and max(fill) < 0.01 and rect in loose
+                if not is_fill:
+                    count += 1
+            return count
+
+    @property
+    def revision_count(self) -> int:
+        """Saved revisions in the file; above 1 means it has incremental updates."""
+        with ENGINE_LOCK:
+            self._check_open()
+            return int(self._doc.version_count)
+
     # ----- undo journal --------------------------------------------------------
 
     def _can_do(self) -> dict[str, bool]:
@@ -332,6 +555,7 @@ class MuPdfDocument:
         with ENGINE_LOCK:
             return (
                 not self._closed
+                and not self._redactions_applied
                 and self._path is not None
                 and bool(self._doc.can_save_incrementally())
             )
@@ -340,6 +564,10 @@ class MuPdfDocument:
         """Append changes to the original file."""
         with ENGINE_LOCK:
             self._check_open()
+            if self._redactions_applied:
+                # An incremental save appends to the file, so the original
+                # content would still be in it. Redacted files are rewritten.
+                raise EngineError("A redacted document must be saved as a new file")
             if self._path is None or not self._doc.can_save_incrementally():
                 raise EngineError("This document must be saved with Save As")
             try:
@@ -355,8 +583,13 @@ class MuPdfDocument:
             self._check_open()
             if self._path is not None and path.resolve() == self._path.resolve():
                 raise EngineError("Use Save to write to the original file")
+            # Full rewrite: never incremental, unused objects dropped. After
+            # redaction also rewrite content streams and merge duplicates.
+            level = 4 if self._redactions_applied else 3
             try:
-                self._doc.save(str(path), garbage=3, deflate=True)
+                self._doc.save(
+                    str(path), garbage=level, deflate=True, clean=self._redactions_applied
+                )
             except Exception as exc:
                 raise EngineError(f"Could not save {path.name}: {exc}") from exc
 

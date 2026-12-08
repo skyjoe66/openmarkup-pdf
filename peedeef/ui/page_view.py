@@ -45,6 +45,9 @@ SELECTION_COLOR = QColor(0, 120, 215, 80)
 HIT_COLOR = QColor(255, 210, 0, 110)
 CURRENT_HIT_COLOR = QColor(255, 120, 0, 140)
 ANNOT_OUTLINE = QColor(0, 90, 200)
+REDACT_BAND = QColor(200, 0, 0)
+REDACT_BAND_FILL = QColor(200, 0, 0, 40)
+MIN_AREA_PT = 2.0
 DRAG_THRESHOLD_PX = 4
 PREFETCH_PAGES = 1
 SCROLL_STEP_PX = 60
@@ -65,6 +68,7 @@ class PageView(QAbstractScrollArea):
     annotation_selected = Signal(object)  # Annotation | None
     annotation_activated = Signal(object)  # Annotation double-clicked
     note_requested = Signal(int, float, float)  # page, x, y in page points
+    area_marked = Signal(int, object)  # page, Box in page points (redact area mode)
     context_requested = Signal(QPoint)  # global position for a context menu
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -88,6 +92,8 @@ class PageView(QAbstractScrollArea):
         self._pending_annot: Annotation | None = None
         self._press_pos: QPoint | None = None
         self.note_mode = False
+        self.redact_mode = False
+        self._band: tuple[int, float, float, float, float] | None = None  # page, x0, y0, x1, y1
         self.viewport().setMouseTracking(True)
         self._worker = RenderWorker()
         self._worker.rendered.connect(self._on_rendered)
@@ -221,9 +227,11 @@ class PageView(QAbstractScrollArea):
         self._cache.drop_pages(self._doc_id, pages)
         if pages is None:
             self._annots.clear()
+            self._words.clear()
         else:
             for page in pages:
                 self._annots.pop(page, None)
+                self._words.pop(page, None)
         if self._selected_annot is not None:
             still = [
                 a
@@ -298,6 +306,14 @@ class PageView(QAbstractScrollArea):
             return None
         return page, (x - r.x) / self._zoom, (y - r.y) / self._zoom
 
+    def _clamped_page_point(self, page: int, pos: QPoint) -> tuple[float, float]:
+        """Map a viewport position to page points on ``page``, clamped to the page."""
+        r = self._layout.page_rect(page)
+        x = (pos.x() + self.horizontalScrollBar().value() - r.x) / self._zoom
+        y = (pos.y() + self.verticalScrollBar().value() - r.y) / self._zoom
+        size = self._sizes[page]
+        return max(0.0, min(x, size.width)), max(0.0, min(y, size.height))
+
     def _word_at(self, pos: QPoint) -> tuple[int, int] | None:
         hit = self._page_point(pos)
         if hit is None:
@@ -317,6 +333,10 @@ class PageView(QAbstractScrollArea):
             if hit is not None:
                 self.note_requested.emit(*hit)
             return
+        if self.redact_mode:
+            hit = self._page_point(point)
+            self._band = (hit[0], hit[1], hit[2], hit[1], hit[2]) if hit is not None else None
+            return
         self._press_pos = point
         self._pending_annot = self._annot_at(point)
         pos = self._word_at(point)
@@ -330,6 +350,14 @@ class PageView(QAbstractScrollArea):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
         """Extend the selection while dragging; show a text cursor over words."""
         point = event.position().toPoint()
+        if self.redact_mode:
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+            if self._band is not None:
+                page, x0, y0, _x1, _y1 = self._band
+                x1, y1 = self._clamped_page_point(page, point)
+                self._band = (page, x0, y0, x1, y1)
+                self.viewport().update()
+            return
         if (
             self._pending_annot is not None
             and self._press_pos is not None
@@ -367,6 +395,15 @@ class PageView(QAbstractScrollArea):
             super().mouseReleaseEvent(event)
             return
         self._dragging = False
+        if self.redact_mode:
+            band, self._band = self._band, None
+            self.viewport().update()
+            if band is not None:
+                page, x0, y0, x1, y1 = band
+                box = Box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+                if box.x1 - box.x0 >= MIN_AREA_PT and box.y1 - box.y0 >= MIN_AREA_PT:
+                    self.area_marked.emit(page, box)
+            return
         if self._pending_annot is not None:
             # A click on an annotation selects it instead of text.
             self.select_annotation(self._pending_annot)
@@ -398,6 +435,8 @@ class PageView(QAbstractScrollArea):
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
         """Double-click selects the word under the cursor."""
+        if self.redact_mode:
+            return
         annot = self._annot_at(event.position().toPoint())
         if annot is not None:
             self.select_annotation(annot)
@@ -526,6 +565,12 @@ class PageView(QAbstractScrollArea):
         if self._selection is not None:
             for box in self._selection.boxes(index, self.words(index)):
                 painter.fillRect(to_view(box), SELECTION_COLOR)
+        if self._band is not None and self._band[0] == index:
+            _page, x0, y0, x1, y1 = self._band
+            band = to_view(Box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+            painter.setPen(QPen(REDACT_BAND, 1.5, Qt.PenStyle.DashLine))
+            painter.setBrush(REDACT_BAND_FILL)
+            painter.drawRect(band)
         annot = self._selected_annot
         if annot is not None and annot.page == index:
             pen = QPen(ANNOT_OUTLINE, 1.5, Qt.PenStyle.DashLine)

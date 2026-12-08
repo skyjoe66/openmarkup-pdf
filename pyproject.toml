@@ -23,6 +23,8 @@ packages = ["peedeef"]
 [[tool.mypy.overrides]]
 module = ["pymupdf", "pymupdf.*"]
 ignore_missing_imports = true
+# Its bundled hints miss the PDF_* constants, which are set at import time.
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["_tests"]

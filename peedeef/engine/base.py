@@ -95,6 +95,7 @@ class AnnotKind(StrEnum):
     UNDERLINE = "underline"
     STRIKEOUT = "strikeout"
     NOTE = "note"
+    REDACT = "redaction"
     OTHER = "other"
 
 
@@ -110,6 +111,31 @@ class Annotation:
     contents: str
     author: str
     modified: str
+
+
+@dataclass(frozen=True, slots=True)
+class RedactionArea:
+    """One redaction mark: an area on a page, in display coordinates."""
+
+    page: int
+    box: Box
+
+
+@dataclass(frozen=True, slots=True)
+class ApplyOptions:
+    """How ``apply_redactions`` removes content.
+
+    Attributes:
+        remove_touching_graphics: Also delete vector shapes (lines, fills,
+            drawn signatures) that only partly overlap a mark. Off by default
+            because it can delete table borders and backgrounds nearby. Shapes
+            fully inside a mark are always deleted.
+        remove_metadata: Clear the document info and XMP metadata.
+
+    """
+
+    remove_touching_graphics: bool = False
+    remove_metadata: bool = True
 
 
 class PdfDocument(Protocol):
@@ -191,6 +217,58 @@ class PdfDocument(Protocol):
 
     def delete_annotation(self, index: int, annot_id: int) -> None:
         """Remove an annotation."""
+        ...
+
+    # ----- redaction -----
+
+    def add_redaction(self, index: int, boxes: list[Box]) -> list[int]:
+        """Mark ``boxes`` on page ``index`` for redaction (one undo step). Return mark ids."""
+        ...
+
+    def redaction_marks(self) -> list[RedactionArea]:
+        """Every redaction mark not yet applied, in page order."""
+        ...
+
+    def apply_redactions(self, options: ApplyOptions) -> list[RedactionArea]:
+        """Permanently remove content under every mark (one undo step).
+
+        Text, image pixels and covered vector shapes under each mark are
+        deleted, plus any other annotation, link or form field that overlaps a
+        mark. Each area is filled black. Return the areas that were applied.
+        After this call ``save()`` refuses to run: a redacted document must be
+        written in full with ``save_as`` so no earlier revision survives.
+        """
+        ...
+
+    @property
+    def redactions_applied(self) -> bool:
+        """True once ``apply_redactions`` has run on this open document."""
+        ...
+
+    # ----- inspection (used by the redaction verifier) -----
+
+    def text_in_box(self, index: int, box: Box) -> str:
+        """Return characters on page ``index`` whose centre lies inside ``box``."""
+        ...
+
+    def page_text(self, index: int) -> str:
+        """Return all text on page ``index``."""
+        ...
+
+    def image_content_in_box(self, index: int, box: Box) -> int:
+        """Count images on page ``index`` with non-blank pixels inside ``box``."""
+        ...
+
+    def graphics_in_box(self, index: int, box: Box) -> int:
+        """Count vector shapes on page ``index`` that overlap ``box``.
+
+        Solid black rectangles that match ``box`` (the redaction fill) are not counted.
+        """
+        ...
+
+    @property
+    def revision_count(self) -> int:
+        """Number of saved revisions in the file (1 means no incremental updates)."""
         ...
 
     # ----- undo journal -----

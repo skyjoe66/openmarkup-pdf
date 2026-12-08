@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QDockWidget,
@@ -52,6 +52,10 @@ class SidePanel(QDockWidget):
         self.thumbs.setIconSize(QSize(THUMB_WIDTH_PX, round(THUMB_WIDTH_PX * 1.3)))
         self.thumbs.setSpacing(6)
         self.thumbs.setUniformItemSizes(True)
+        self._relayout = QTimer(self)
+        self._relayout.setSingleShot(True)
+        self._relayout.setInterval(50)
+        self._relayout.timeout.connect(self.thumbs.doItemsLayout)
         self.thumbs.itemClicked.connect(lambda item: self.page_requested.emit(item.data(PAGE_ROLE)))
 
         self.bookmarks = QTreeWidget()
@@ -188,3 +192,7 @@ class SidePanel(QDockWidget):
         item = self.thumbs.item(index)
         if item is not None:
             item.setIcon(icon)
+            # Uniform item sizes are measured from placeholder icons; re-measure
+            # once real ones arrive (else items stay dot-sized after Save As).
+            # The timer coalesces a burst of thumbnails into one layout pass.
+            self._relayout.start()

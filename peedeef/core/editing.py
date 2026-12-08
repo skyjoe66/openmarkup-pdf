@@ -4,8 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from peedeef.core.redaction import Match, RedactionRecord, RemovedArea, capture
 from peedeef.core.selection import Selection
-from peedeef.engine.base import Annotation, AnnotKind, Color, PdfDocument, Word
+from peedeef.engine.base import (
+    Annotation,
+    AnnotKind,
+    ApplyOptions,
+    Box,
+    Color,
+    PdfDocument,
+    Word,
+)
 
 YELLOW: Color = (1.0, 0.85, 0.0)
 GREEN: Color = (0.3, 0.85, 0.3)
@@ -44,6 +53,9 @@ class Editor:
         self.author = author
         self._saved_position = document.edit_position
         self._force_dirty = False
+        # Applied redaction passes: (journal position after the pass, areas,
+        # metadata removed). A pass counts while the journal is at or past it.
+        self._applied: list[tuple[int, list[RemovedArea], bool]] = []
 
     @property
     def dirty(self) -> bool:
@@ -59,6 +71,11 @@ class Editor:
         self._force_dirty = False
         self._saved_position = self._doc.edit_position
 
+    def _before_edit(self) -> None:
+        """A new edit discards redo history, including any undone redaction pass."""
+        position = self._doc.edit_position
+        self._applied = [entry for entry in self._applied if entry[0] <= position]
+
     def markup_selection(
         self,
         selection: Selection,
@@ -67,6 +84,7 @@ class Editor:
         color: Color | None = None,
     ) -> list[int]:
         """Mark up the selected text, one annotation per page. Return pages changed."""
+        self._before_edit()
         color = color or DEFAULT_COLORS[kind]
         (first, _), (last, _) = selection.ordered()
         changed: list[int] = []
@@ -79,21 +97,84 @@ class Editor:
 
     def add_note(self, page: int, x: float, y: float, text: str, color: Color | None = None) -> int:
         """Add a sticky note. Return its id."""
+        self._before_edit()
         return self._doc.add_note(
             page, x, y, text, color or DEFAULT_COLORS[AnnotKind.NOTE], self.author
         )
 
     def set_color(self, annot: Annotation, color: Color) -> None:
         """Recolour an annotation."""
+        self._before_edit()
         self._doc.update_annotation(annot.page, annot.id, color=color)
 
     def set_text(self, annot: Annotation, text: str) -> None:
         """Change an annotation's comment text."""
+        self._before_edit()
         self._doc.update_annotation(annot.page, annot.id, contents=text)
 
     def delete(self, annot: Annotation) -> None:
         """Delete an annotation."""
+        self._before_edit()
         self._doc.delete_annotation(annot.page, annot.id)
+
+    # ----- redaction ---------------------------------------------------------
+
+    def mark_selection_for_redaction(
+        self, selection: Selection, get_words: Callable[[int], list[Word]]
+    ) -> list[int]:
+        """Mark the selected text for redaction, one undo step per page. Return pages."""
+        self._before_edit()
+        (first, _), (last, _) = selection.ordered()
+        changed: list[int] = []
+        for page in range(first, last + 1):
+            boxes = selection.boxes(page, get_words(page))
+            if boxes:
+                self._doc.add_redaction(page, boxes)
+                changed.append(page)
+        return changed
+
+    def mark_area(self, page: int, box: Box) -> None:
+        """Mark a rectangle for redaction."""
+        self._before_edit()
+        self._doc.add_redaction(page, [box])
+
+    def mark_matches(self, matches: list[Match]) -> list[int]:
+        """Mark search matches for redaction, one undo step per page. Return pages."""
+        self._before_edit()
+        by_page: dict[int, list[Box]] = {}
+        for match in matches:
+            by_page.setdefault(match.page, []).extend(match.boxes)
+        for page, boxes in sorted(by_page.items()):
+            self._doc.add_redaction(page, boxes)
+        return sorted(by_page)
+
+    def apply_redactions(self, options: ApplyOptions) -> list[RemovedArea]:
+        """Apply every mark (one undo step). Return what was removed."""
+        self._before_edit()
+        removed = capture(self._doc, self._doc.redaction_marks())
+        self._doc.apply_redactions(options)
+        self._applied.append((self._doc.edit_position, removed, options.remove_metadata))
+        return removed
+
+    @property
+    def redaction_record(self) -> RedactionRecord | None:
+        """Redactions in effect at the current undo position, or ``None``."""
+        position = self._doc.edit_position
+        live = [entry for entry in self._applied if entry[0] <= position]
+        if not live:
+            return None
+        return RedactionRecord(
+            areas=[area for _, areas, _ in live for area in areas],
+            metadata_removed=any(meta for _, _, meta in live),
+        )
+
+    @property
+    def redacted(self) -> bool:
+        """True if redactions were applied in this session.
+
+        Stays True after an undo: the safe save path is a full rewrite either way.
+        """
+        return bool(self._applied) or self._doc.redactions_applied
 
     @property
     def can_undo(self) -> bool:

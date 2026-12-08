@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
+from peedeef.core.redaction import VerificationReport
 from peedeef.core.search import SearchResults
 from peedeef.core.session import DocumentSession
 from peedeef.ui.page_view import PageView
@@ -19,6 +20,8 @@ class DocumentTab(QWidget):
         self.session = session
         self.page_view = PageView(self)
         self.search: SearchResults | None = None
+        # Result of the last redaction check on this tab's saved file.
+        self.last_report: VerificationReport | None = None
         # Thumbnails are kept per tab so switching tabs does not re-render them.
         self.thumbnails: dict[int, QIcon] = {}
         # Key for this tab's autosave copy: the file path, or a unique name.

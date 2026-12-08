@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import getpass
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -39,12 +40,22 @@ from peedeef import APP_NAME, __version__
 from peedeef.core.editing import PALETTE
 from peedeef.core.layout import MARGIN_PX
 from peedeef.core.recovery import RecoveryStore
+from peedeef.core.redaction import VerificationReport, find_all, verify
 from peedeef.core.search import SearchResults
 from peedeef.core.session import DocumentSession
-from peedeef.engine.base import Annotation, AnnotKind, Color, EngineError, PdfEngine
+from peedeef.engine.base import (
+    Annotation,
+    AnnotKind,
+    ApplyOptions,
+    Box,
+    Color,
+    EngineError,
+    PdfEngine,
+)
 from peedeef.ui.document_tab import DocumentTab
 from peedeef.ui.find_bar import FindBar
 from peedeef.ui.page_view import PageView
+from peedeef.ui.redaction_dialogs import ApplyDialog, FindMarkDialog, ReportDialog
 from peedeef.ui.side_panel import SidePanel
 
 # On open, zoom to fit the page width, but no larger than this.
@@ -96,6 +107,13 @@ class MainWindow(QMainWindow):
         self.ask_save_changes: Callable[[str], str] = self._dialog_save_changes
         self.prompt_text: Callable[[str, str], str | None] = self._dialog_text
         self.choose_save_path: Callable[[str], Path | None] = self._dialog_save_path
+        self.ask_find_marks: Callable[[str], tuple[list[str], list[str]] | None] = (
+            self._dialog_find_marks
+        )
+        self.ask_apply_options: Callable[[int, int], ApplyOptions | None] = (
+            self._dialog_apply_options
+        )
+        self.show_report: Callable[[VerificationReport], None] = self._dialog_report
 
         self.setWindowTitle(APP_NAME)
         self.resize(1200, 900)
@@ -219,6 +237,20 @@ class MainWindow(QMainWindow):
             act.setCheckable(True)
             act.triggered.connect(lambda _c=False, col=color: self.set_color(col))
             group.addAction(act)
+        self.act_redact_text = self._action(
+            "Mark &Text for Redaction", "Ctrl+Shift+R", self.mark_text_for_redaction
+        )
+        self.act_redact_area = self._action(
+            "Mark &Area for Redaction", "Ctrl+Shift+A", self._toggle_redact_mode
+        )
+        self.act_redact_area.setCheckable(True)
+        self.act_find_mark = self._action("&Find and Mark...", "Ctrl+Shift+F", self.find_and_mark)
+        self.act_apply_redactions = self._action(
+            "A&pply Redactions...", None, lambda: self.apply_redactions()
+        )
+        self.act_last_report = self._action(
+            "Show Last &Verification Report", None, self._show_last_report
+        )
         self.act_close = self._action("&Close", QKeySequence(std.Close), self.close_document)
         self.act_exit = self._action("E&xit", QKeySequence(std.Quit), self.close)
         self.act_copy = self._action("&Copy", QKeySequence(std.Copy), self.copy_selection)
@@ -279,6 +311,13 @@ class MainWindow(QMainWindow):
         comment_menu.addSeparator()
         comment_menu.addActions([self.act_edit_annot, self.act_delete_annot])
 
+        redact_menu = bar.addMenu("&Redact")
+        redact_menu.addActions([self.act_redact_text, self.act_redact_area, self.act_find_mark])
+        redact_menu.addSeparator()
+        redact_menu.addAction(self.act_apply_redactions)
+        redact_menu.addSeparator()
+        redact_menu.addAction(self.act_last_report)
+
         go_menu = bar.addMenu("&Go")
         go_menu.addActions([self.act_first, self.act_prev, self.act_next, self.act_last])
         go_menu.addSeparator()
@@ -317,6 +356,24 @@ class MainWindow(QMainWindow):
         cb.addSeparator()
         cb.addActions([self.act_undo, self.act_redo])
         self.addToolBar(cb)
+
+        self.addToolBarBreak()
+        rb = QToolBar("Redact", self)
+        rb.setObjectName("RedactToolbar")
+        rb.setMovable(False)
+        self.act_redact_text.setIconText("Redact Text")
+        self.act_redact_area.setIconText("Redact Area")
+        self.act_find_mark.setIconText("Find && Redact")
+        self.act_apply_redactions.setIconText("Apply Redactions")
+        rb.addActions(
+            [
+                self.act_redact_text,
+                self.act_redact_area,
+                self.act_find_mark,
+                self.act_apply_redactions,
+            ]
+        )
+        self.addToolBar(rb)
 
     # ----- opening and closing ------------------------------------------------------
 
@@ -367,6 +424,7 @@ class MainWindow(QMainWindow):
         view.annotation_selected.connect(lambda _a: self._update_controls())
         view.annotation_activated.connect(self.edit_annotation_text)
         view.note_requested.connect(self._place_note)
+        view.area_marked.connect(self._mark_area)
         view.context_requested.connect(self._show_context_menu)
         index = self.tabs.addTab(tab, session.file_label)
         self.tabs.setTabToolTip(index, tooltip)
@@ -441,6 +499,7 @@ class MainWindow(QMainWindow):
 
     def _on_tab_changed(self, _index: int) -> None:
         tab = self.current_tab
+        self.act_redact_area.setChecked(tab is not None and tab.page_view.redact_mode)
         self.side_panel.set_document(tab)
         if tab is not None:
             self._refresh_titles()
@@ -648,6 +707,8 @@ class MainWindow(QMainWindow):
             return
         tab.page_view.note_mode = self.act_note.isChecked()
         if tab.page_view.note_mode:
+            tab.page_view.redact_mode = False
+            self.act_redact_area.setChecked(False)
             self.statusBar().showMessage("Click on the page where the note should go.", 5000)
 
     def _place_note(self, page: int, x: float, y: float) -> None:
@@ -724,8 +785,132 @@ class MainWindow(QMainWindow):
             tab.session.editor.redo()
             self._after_edit(tab, None)
 
+    # ----- redaction ------------------------------------------------------------------
+
+    def mark_text_for_redaction(self) -> None:
+        """Mark the selected text for redaction."""
+        tab = self.current_tab
+        if tab is None or tab.page_view.selection is None:
+            self.statusBar().showMessage("Select some text first.", 3000)
+            return
+        try:
+            pages = tab.session.editor.mark_selection_for_redaction(
+                tab.page_view.selection, tab.page_view.words
+            )
+        except EngineError as exc:
+            self.statusBar().showMessage(str(exc), 6000)
+            return
+        tab.page_view.clear_selection()
+        self._after_edit(tab, set(pages))
+        self.statusBar().showMessage(self._marks_hint(), 6000)
+
+    def _marks_hint(self) -> str:
+        return "Marked for redaction. Nothing is removed until you use Apply Redactions."
+
+    def _toggle_redact_mode(self) -> None:
+        tab = self.current_tab
+        if tab is None:
+            self.act_redact_area.setChecked(False)
+            return
+        tab.page_view.redact_mode = self.act_redact_area.isChecked()
+        if tab.page_view.redact_mode:
+            tab.page_view.note_mode = False
+            self.act_note.setChecked(False)
+            tab.page_view.clear_selection()
+            self.statusBar().showMessage(
+                "Drag a box over each area to redact. Click Redact Area again when done.", 8000
+            )
+        else:
+            tab.page_view.viewport().unsetCursor()
+
+    def _mark_area(self, page: int, box: object) -> None:
+        tab = self.current_tab
+        if tab is None or not isinstance(box, Box):
+            return
+        try:
+            tab.session.editor.mark_area(page, box)
+        except EngineError as exc:
+            self.statusBar().showMessage(str(exc), 6000)
+            return
+        self._after_edit(tab, {page})
+        self.statusBar().showMessage(self._marks_hint(), 6000)
+
+    def find_and_mark(self) -> int:
+        """Find words, phrases and patterns, and mark every match. Return the match count."""
+        tab = self.current_tab
+        if tab is None:
+            return 0
+        selected = tab.page_view.selected_text()
+        initial = selected if 0 < len(selected) <= 80 and "\n" not in selected else ""
+        answer = self.ask_find_marks(initial)
+        if answer is None:
+            return 0
+        terms, patterns = answer
+        if not terms and not patterns:
+            return 0
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            matches = find_all(tab.session.document, tab.page_view.words, terms, patterns)
+            pages = tab.session.editor.mark_matches(matches) if matches else []
+        except EngineError as exc:
+            self.statusBar().showMessage(str(exc), 6000)
+            return 0
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not matches:
+            self.statusBar().showMessage("No matches found.", 5000)
+            return 0
+        self._after_edit(tab, set(pages))
+        first = matches[0]
+        tab.page_view.scroll_to_box(first.page, first.boxes[0])
+        self.statusBar().showMessage(
+            f"Marked {len(matches)} match(es) on {len(pages)} page(s). Review the red marks, "
+            "then use Apply Redactions.",
+            10000,
+        )
+        return len(matches)
+
+    def apply_redactions(self, tab: DocumentTab | None = None) -> bool:
+        """Ask for options, then permanently remove content under every mark."""
+        tab = tab or self.current_tab
+        if tab is None:
+            return False
+        marks = tab.session.document.redaction_marks()
+        if not marks:
+            self.statusBar().showMessage(
+                "There are no redaction marks. Mark text or areas first.", 5000
+            )
+            return False
+        options = self.ask_apply_options(len(marks), len({m.page for m in marks}))
+        if options is None:
+            return False
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            tab.session.editor.apply_redactions(options)
+        except EngineError as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return False
+        finally:
+            QApplication.restoreOverrideCursor()
+        tab.page_view.select_annotation(None)
+        tab.page_view.clear_selection()
+        self._after_edit(tab, None)
+        self.statusBar().showMessage(
+            "Redactions applied. Save to write a new file; it will be checked automatically.",
+            10000,
+        )
+        return True
+
+    def _show_last_report(self) -> None:
+        tab = self.current_tab
+        if tab is not None and tab.last_report is not None:
+            self.show_report(tab.last_report)
+
     def _after_edit(self, tab: DocumentTab, pages: set[int] | None) -> None:
         tab.page_view.invalidate(pages)
+        if tab.search is not None:
+            tab.search = None
+            tab.page_view.set_search(None)
         self.side_panel.refresh_comments()
         for page in pages if pages is not None else range(tab.session.page_count):
             tab.thumbnails.pop(page, None)
@@ -747,8 +932,11 @@ class MainWindow(QMainWindow):
             menu.addActions([self.act_copy])
             menu.addSeparator()
             menu.addActions([self.act_highlight, self.act_underline, self.act_strikeout])
+            menu.addSeparator()
+            menu.addAction(self.act_redact_text)
         else:
             menu.addAction(self.act_note)
+            menu.addAction(self.act_redact_area)
             menu.addAction(self.act_select_all)
         menu.exec(global_pos)
 
@@ -760,7 +948,8 @@ class MainWindow(QMainWindow):
         if tab is None:
             return False
         doc = tab.session.document
-        if not doc.can_save_in_place:
+        if tab.session.editor.redacted or not doc.can_save_in_place:
+            # A redacted file is always rewritten in full, never appended to.
             return self.save_as(tab)
         try:
             doc.save()
@@ -778,20 +967,46 @@ class MainWindow(QMainWindow):
         tab = tab or self.current_tab
         if tab is None:
             return False
+        editor = tab.session.editor
+        record = editor.redaction_record
         if path is None:
-            path = self.choose_save_path(tab.session.file_label)
+            label = tab.session.file_label
+            if editor.redacted:
+                label = f"{Path(label).stem}_redacted.pdf"
+            path = self.choose_save_path(label)
             if path is None:
                 return False
+        doc = tab.session.document
+        same_file = doc.path is not None and path.resolve() == doc.path.resolve()
+        # Overwriting the open file: write beside it, then swap it in once closed.
+        target = path.with_name(f"~{path.stem}.peedeef-tmp.pdf") if same_file else path
         try:
-            tab.session.document.save_as(path)
+            doc.save_as(target)
+        except EngineError as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return False
+        old_key, page, zoom = tab.recovery_key, tab.session.current_page, tab.session.zoom
+        if same_file:
+            tab.page_view.clear_page()
+            tab.session.close()
+            try:
+                os.replace(target, path)
+            except OSError as exc:
+                QMessageBox.warning(
+                    self,
+                    APP_NAME,
+                    f"Could not replace {path.name} ({exc}). Your work was saved to {target}.",
+                )
+                path = target
+        try:
             new_session = DocumentSession.open(self._engine, path, self.author)
         except EngineError as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
             return False
         # Swap the tab onto the new file. Undo history starts fresh.
-        old_key, page, zoom = tab.recovery_key, tab.session.current_page, tab.session.zoom
         tab.page_view.set_document(new_session.document, zoom)
-        tab.session.close()
+        if not same_file:
+            tab.session.close()
         tab.session = new_session
         new_session.set_zoom(zoom)
         tab.recovery_key = str(path.resolve())
@@ -804,6 +1019,15 @@ class MainWindow(QMainWindow):
         self.go_to_page(page)
         self._refresh_titles()
         self.statusBar().showMessage(f"Saved {path}", 4000)
+        if record is not None:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                tab.last_report = verify(self._engine, path, record)
+            finally:
+                QApplication.restoreOverrideCursor()
+            self.statusBar().showMessage(tab.last_report.summary(), 10000)
+            self._update_controls()
+            self.show_report(tab.last_report)
         return True
 
     def autosave(self) -> int:
@@ -885,6 +1109,17 @@ class MainWindow(QMainWindow):
         text, ok = QInputDialog.getMultiLineText(self, title, "Comment:", initial)
         return text if ok else None
 
+    def _dialog_find_marks(self, initial: str) -> tuple[list[str], list[str]] | None:
+        dialog = FindMarkDialog(self, initial)
+        return dialog.values() if dialog.exec() == FindMarkDialog.DialogCode.Accepted else None
+
+    def _dialog_apply_options(self, marks: int, pages: int) -> ApplyOptions | None:
+        dialog = ApplyDialog(marks, pages, self)
+        return dialog.options() if dialog.exec() == ApplyDialog.DialogCode.Accepted else None
+
+    def _dialog_report(self, report: VerificationReport) -> None:
+        ReportDialog(report, self).exec()
+
     def _dialog_save_path(self, suggested: str) -> Path | None:
         start = Path(str(self._settings.value("last_dir", ""))) / suggested
         path, _ = QFileDialog.getSaveFileName(self, "Save As", str(start), "PDF files (*.pdf)")
@@ -919,6 +1154,10 @@ class MainWindow(QMainWindow):
         for act in (self.act_highlight, self.act_underline, self.act_strikeout):
             act.setEnabled(has_sel)
         self.act_note.setEnabled(has_doc)
+        self.act_redact_text.setEnabled(has_sel)
+        for act in (self.act_redact_area, self.act_find_mark, self.act_apply_redactions):
+            act.setEnabled(has_doc)
+        self.act_last_report.setEnabled(tab is not None and tab.last_report is not None)
         self.act_edit_annot.setEnabled(has_annot)
         self.act_delete_annot.setEnabled(has_annot)
         self.act_save.setEnabled(has_doc)
