@@ -54,3 +54,55 @@ def test_pdfium_reads_annotations(tmp_path: Path) -> None:
     assert count >= 4  # four annotations plus MuPDF's popup for the note
     page.render(scale=1, draw_annots=True)  # must not raise
     pdf.close()
+
+
+def _source(path: Path, name: str, pages: int) -> Path:
+    doc = pymupdf.open()
+    for i in range(pages):
+        doc.new_page(width=612, height=792).insert_text((72, 100), f"{name}{i + 1} words")
+    doc[0].add_highlight_annot(pymupdf.Rect(70, 85, 180, 105))
+    doc.set_toc([[1, f"{name} chapter", 1], [2, f"{name} end", pages]])
+    doc.save(str(path))
+    return path
+
+
+def _outline_titles(pdf: pikepdf.Pdf) -> list[str]:
+    titles: list[str] = []
+    with pdf.open_outline() as outline:
+
+        def walk(items: list[pikepdf.OutlineItem]) -> None:
+            for item in items:
+                titles.append(item.title)
+                walk(item.children)
+
+        walk(outline.root)
+    return titles
+
+
+def test_combined_and_split_files_keep_bookmarks_and_comments(tmp_path: Path) -> None:
+    engine = MuPdfEngine()
+    a = _source(tmp_path / "a.pdf", "A", 3)
+    b = _source(tmp_path / "b.pdf", "B", 2)
+    combined = engine.combine([a, b])
+    out = tmp_path / "combined.pdf"
+    combined.save_as(out)
+    part = tmp_path / "part.pdf"
+    part.write_bytes(combined.extract_pages([3, 4]))
+    combined.close()
+
+    with pikepdf.open(out) as pdf:
+        assert len(pdf.pages) == 5
+        assert _outline_titles(pdf) == ["a", "A chapter", "A end", "b", "B chapter", "B end"]
+        subtypes = [str(x.Subtype) for p in pdf.pages if "/Annots" in p for x in p.Annots]
+        assert subtypes.count("/Highlight") == 2
+    with pikepdf.open(part) as pdf:
+        assert len(pdf.pages) == 2
+        assert _outline_titles(pdf) == ["b", "B chapter", "B end"]
+
+    for path in (out, part):
+        doc = pypdfium2.PdfDocument(str(path))
+        titles = [item.get_title() for item in doc.get_toc()]
+        assert titles and titles[0] in ("a", "b")
+        for page in doc:
+            page.render(scale=0.5, draw_annots=True)
+        doc.close()

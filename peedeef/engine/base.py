@@ -87,6 +87,19 @@ class OutlineItem:
 
 Color = tuple[float, float, float]  # RGB, each 0.0 to 1.0
 
+# Picture files that can become PDF pages (lower-case suffixes).
+IMAGE_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".jxr", ".pnm", ".psd"}
+)
+
+# US Letter in points, used for new blank documents and picture pages.
+LETTER = PageSize(612.0, 792.0)
+
+
+def is_image_file(path: Path) -> bool:
+    """True if ``path`` has a picture-file suffix the engine can turn into a page."""
+    return path.suffix.lower() in IMAGE_SUFFIXES
+
 
 class AnnotKind(StrEnum):
     """Annotation types PeeDeeF creates and edits. Others show as OTHER."""
@@ -245,6 +258,49 @@ class PdfDocument(Protocol):
         """True once ``apply_redactions`` has run on this open document."""
         ...
 
+    # ----- pages (each call is one undo step) -----
+
+    def rotate_pages(self, indices: list[int], degrees: int) -> None:
+        """Turn pages clockwise by ``degrees`` (a multiple of 90; negative turns left)."""
+        ...
+
+    def delete_pages(self, indices: list[int]) -> None:
+        """Remove pages. Bookmarks that pointed to them are kept but point nowhere."""
+        ...
+
+    def move_pages(self, indices: list[int], before: int) -> list[int]:
+        """Move pages, keeping their order, so they sit just before page ``before``.
+
+        ``before`` counts pages as they were before the move; ``page_count``
+        means the end. Return the new positions of the moved pages.
+        """
+        ...
+
+    def insert_blank_page(self, at: int, size: PageSize) -> None:
+        """Insert an empty page so it becomes page ``at``."""
+        ...
+
+    def insert_files(self, paths: list[Path], at: int) -> int:
+        """Insert every page of each PDF or picture file, starting at page ``at``.
+
+        Annotations, links and bookmarks of inserted PDFs come along; each
+        picture becomes one Letter page. Return the number of pages inserted.
+        """
+        ...
+
+    def extract_pages(self, indices: list[int]) -> bytes:
+        """Return a new PDF holding copies of ``indices`` with their bookmarks and comments."""
+        ...
+
+    @property
+    def structure_changed(self) -> bool:
+        """True if pages were inserted, deleted or moved since the file was opened.
+
+        Such a document is always saved by rewriting the whole file, so
+        deleted pages do not survive in an earlier revision.
+        """
+        ...
+
     # ----- inspection (used by the redaction verifier) -----
 
     def text_in_box(self, index: int, box: Box) -> str:
@@ -331,4 +387,16 @@ class PdfEngine(Protocol):
 
     def open_bytes(self, data: bytes) -> PdfDocument:
         """Open a PDF held in memory. Raise ``EngineError`` on failure."""
+        ...
+
+    def new_document(self, size: PageSize = LETTER) -> PdfDocument:
+        """Create an unsaved document with one blank page."""
+        ...
+
+    def combine(self, paths: list[Path]) -> PdfDocument:
+        """Create an unsaved document from PDF and picture files, in order.
+
+        Each PDF keeps its annotations, links and bookmarks; every file gets a
+        top-level bookmark named after it, with its own bookmarks inside.
+        """
         ...

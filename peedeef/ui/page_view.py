@@ -123,6 +123,30 @@ class PageView(QAbstractScrollArea):
         self._schedule()
         self.viewport().update()
 
+    def reload_document(self, page: int | None = None) -> None:
+        """Re-read page count and sizes after pages were added, removed, moved or turned.
+
+        Scrolls to ``page`` (default: the current page, clamped to the new count).
+        """
+        if self._doc is None:
+            return
+        self._cache.drop_document(self._doc_id)
+        # A new id makes any render still in flight for the old layout be ignored.
+        self._doc_id = next(_doc_ids)
+        self._sizes = self._doc.page_sizes()
+        self._words = {}
+        self._annots = {}
+        self._selection = None
+        self._search = None
+        self.select_annotation(None)
+        self._relayout()
+        target = self._current if page is None else page
+        target = max(0, min(target, len(self._sizes) - 1))
+        self._current = -1  # force a page-changed signal for the new layout
+        self.scroll_to_page(target)
+        self._schedule()
+        self.viewport().update()
+
     def clear_page(self, message: str = "") -> None:
         """Remove the document and show ``message``."""
         self._cache.drop_document(self._doc_id)

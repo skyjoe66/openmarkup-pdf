@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from peedeef.core.redaction import Match, RedactionRecord, RemovedArea, capture
 from peedeef.core.selection import Selection
@@ -12,8 +13,15 @@ from peedeef.engine.base import (
     ApplyOptions,
     Box,
     Color,
+    EngineError,
+    PageSize,
     PdfDocument,
     Word,
+)
+
+REDACTED_PAGES_MESSAGE = (
+    "Save the redacted file first. Page changes are turned off until the redaction "
+    "is saved and verified, so the check looks at the right pages."
 )
 
 YELLOW: Color = (1.0, 0.85, 0.0)
@@ -116,6 +124,48 @@ class Editor:
         """Delete an annotation."""
         self._before_edit()
         self._doc.delete_annotation(annot.page, annot.id)
+
+    # ----- pages ---------------------------------------------------------------
+
+    def _before_page_edit(self) -> None:
+        """Page changes wait until a redaction is saved: the verifier's areas are by page."""
+        if self.redacted:
+            raise EngineError(REDACTED_PAGES_MESSAGE)
+        self._before_edit()
+
+    def rotate_pages(self, pages: list[int], degrees: int) -> None:
+        """Turn pages clockwise by ``degrees`` (negative turns left)."""
+        self._before_page_edit()
+        self._doc.rotate_pages(pages, degrees)
+
+    def delete_pages(self, pages: list[int]) -> None:
+        """Delete pages. The next save rewrites the whole file."""
+        self._before_page_edit()
+        self._doc.delete_pages(pages)
+
+    def move_pages(self, pages: list[int], before: int) -> list[int]:
+        """Move pages to sit before page ``before``. Return their new positions."""
+        self._before_page_edit()
+        return self._doc.move_pages(pages, before)
+
+    def insert_blank_page(self, at: int, size: PageSize | None = None) -> None:
+        """Insert a blank page at ``at``, sized like its neighbour unless ``size`` is given."""
+        self._before_page_edit()
+        if size is None:
+            count = self._doc.page_count
+            size = self._doc.page_size(min(max(at - 1, 0), count - 1))
+        self._doc.insert_blank_page(at, size)
+
+    def insert_files(self, paths: list[Path], at: int) -> int:
+        """Insert PDF and picture files at page ``at``. Return pages added."""
+        self._before_page_edit()
+        return self._doc.insert_files(paths, at)
+
+    def extract_pages(self, pages: list[int]) -> bytes:
+        """Copy pages into a new PDF and return its bytes. The document is unchanged."""
+        if self.redacted:
+            raise EngineError(REDACTED_PAGES_MESSAGE)
+        return self._doc.extract_pages(pages)
 
     # ----- redaction ---------------------------------------------------------
 

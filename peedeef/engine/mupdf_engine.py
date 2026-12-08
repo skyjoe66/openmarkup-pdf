@@ -9,11 +9,14 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pymupdf
 
 from peedeef.engine.base import (
+    LETTER,
     Annotation,
     AnnotKind,
     ApplyOptions,
@@ -25,6 +28,7 @@ from peedeef.engine.base import (
     RedactionArea,
     RenderedPage,
     Word,
+    is_image_file,
 )
 
 # Hard upper bound on rendered bitmap size, to keep a mistaken zoom level
@@ -51,6 +55,9 @@ IMAGE_SAMPLES = 16
 # Shrink areas by this many points before checking, so glyphs or pixels that
 # only touch the edge of a mark are not reported.
 EDGE_TOLERANCE = 1.0
+# Page inserts, deletes and moves each keep a full copy of the document for
+# undo. Older copies beyond this many are dropped (their steps cannot be undone).
+MAX_GENERATIONS = 30
 
 
 def _box(rect: pymupdf.Rect) -> Box:
@@ -72,16 +79,155 @@ def _textpage(page: pymupdf.Page, flags: int = 0) -> pymupdf.TextPage:
     return textpage
 
 
+@dataclass(slots=True)
+class _Generation:
+    """A copy of the document kept for undo across a page insert, delete or move.
+
+    Attributes:
+        doc: The PyMuPDF document as it was.
+        journal_on: Whether its undo journal was started.
+        base: Edit position of its journal step 0 (see ``edit_position``).
+        branch: Its journal position when the next copy was made from it, or
+            None if no later copy exists.
+
+    """
+
+    doc: pymupdf.Document
+    journal_on: bool
+    base: int
+    branch: int | None
+
+
+def _image_pdf(path: Path) -> pymupdf.Document:
+    """Open a picture file as a PDF with one page per frame, sized to the picture."""
+    try:
+        with pymupdf.open(str(path)) as img:
+            data = img.convert_to_pdf()
+        return pymupdf.open("pdf", data)
+    except Exception as exc:
+        raise EngineError(f"Could not read the picture {path.name}: {exc}") from exc
+
+
+def _source(path: Path) -> pymupdf.Document:
+    """Open a PDF or picture file for inserting into another document."""
+    if not path.is_file():
+        raise EngineError(f"File not found: {path}")
+    if is_image_file(path):
+        return _image_pdf(path)
+    try:
+        src = pymupdf.open(str(path), filetype="pdf")
+    except Exception as exc:
+        raise EngineError(f"Could not open {path.name}: {exc}") from exc
+    if src.needs_pass:
+        src.close()
+        raise EngineError(
+            f"{path.name} is password protected. Open it, unlock it and save a copy first."
+        )
+    if src.page_count == 0:
+        src.close()
+        raise EngineError(f"{path.name} has no pages")
+    return src
+
+
+def _fit(page: pymupdf.Rect, width: float, height: float) -> pymupdf.Rect:
+    """Largest rect with the aspect ratio ``width:height`` centred inside ``page``."""
+    scale = min(page.width / width, page.height / height)
+    w, h = width * scale, height * scale
+    x0 = page.x0 + (page.width - w) / 2
+    y0 = page.y0 + (page.height - h) / 2
+    return pymupdf.Rect(x0, y0, x0 + w, y0 + h)
+
+
+def _toc_entry(level: int, title: str, page: int, dest: object) -> list[Any]:
+    """A ``set_toc`` row pointing at 1-based ``page`` (-1 for none), keeping the view."""
+    if isinstance(dest, dict):
+        dest = {k: v for k, v in dest.items() if k != "xref"}
+        if dest.get("kind") == pymupdf.LINK_GOTO and page > 0:
+            dest["page"] = page - 1
+        return [level, title, page, dest]
+    return [level, title, page]
+
+
+def _insert_source(
+    target: pymupdf.Document, path: Path, at: int, wrap: bool
+) -> tuple[int, list[list[Any]]]:
+    """Insert all pages of ``path`` at ``at``. Return (page count, its bookmark rows).
+
+    With ``wrap`` the rows start with one top-level bookmark named after the
+    file and the file's own bookmarks nested under it.
+    """
+    src = _source(path)
+    try:
+        if is_image_file(path):
+            count = 0
+            for number in range(src.page_count):
+                frame = src[number].rect
+                portrait = frame.height >= frame.width
+                size = LETTER if portrait else PageSize(LETTER.height, LETTER.width)
+                page = target.new_page(at + count, width=size.width, height=size.height)
+                page.show_pdf_page(_fit(page.rect, frame.width, frame.height), src, number)
+                count += 1
+            rows: list[list[Any]] = []
+        else:
+            count = int(src.page_count)
+            rows = [
+                _toc_entry(lvl, title, pg + at if pg > 0 else -1, dest)
+                for lvl, title, pg, dest in src.get_toc(simple=False)
+            ]
+            target.insert_pdf(src, start_at=at, links=True, annots=True, widgets=True)
+    except EngineError:
+        raise
+    except Exception as exc:
+        raise EngineError(f"Could not insert {path.name}: {exc}") from exc
+    finally:
+        src.close()
+    if wrap:
+        rows = [[1, path.stem, at + 1], *([lvl + 1, *rest] for lvl, *rest in rows)]
+    return count, rows
+
+
+def _merge_toc(doc: pymupdf.Document, rows: list[list[Any]], after_page: int) -> None:
+    """Add bookmark ``rows`` to ``doc``'s outline.
+
+    They go before the first top-level bookmark that points at or past
+    0-based page ``after_page``, so the outline stays in page order where it
+    already was. Existing bookmarks keep their targets.
+    """
+    if not rows:
+        return
+    own = doc.get_toc(simple=False)
+    position = len(own)
+    for i, (lvl, _title, pg, _dest) in enumerate(own):
+        if lvl == 1 and pg - 1 >= after_page:
+            position = i
+            break
+    merged = [_toc_entry(lvl, title, pg, dest) for lvl, title, pg, dest in own]
+    merged[position:position] = rows
+    doc.set_toc(merged)
+
+
 class MuPdfDocument:
-    """A document opened with PyMuPDF."""
+    """A document opened with PyMuPDF.
+
+    Undo uses MuPDF's journal. MuPDF cannot journal page inserts, so every
+    insert, delete or move works on a fresh copy of the document instead and
+    keeps the previous copy (a generation) for undo.
+    """
 
     def __init__(self, doc: pymupdf.Document, path: Path | None) -> None:
         """Wrap an open ``pymupdf.Document``."""
         self._doc = doc
+        self._root = doc  # the copy that matches the file on disk
         self._path = path
         self._closed = False
         self._journal_on = False
         self._redactions_applied = False
+        self._base = 0
+        self._past: list[_Generation] = []
+        self._future: list[_Generation] = []
+        # Journal position where the next generation was made, while that
+        # generation sits in ``_future``; None when this is the newest copy.
+        self._branch: int | None = None
 
     @property
     def path(self) -> Path | None:
@@ -194,7 +340,7 @@ class MuPdfDocument:
             self._check_open()
             toc = self._doc.get_toc(simple=True)
         return [
-            OutlineItem(level=int(lvl), title=str(title), page=int(pg) - 1)
+            OutlineItem(level=int(lvl), title=str(title), page=int(pg) - 1 if pg > 0 else -1)
             for lvl, title, pg in toc
         ]
 
@@ -204,6 +350,7 @@ class MuPdfDocument:
     def _edit(self, name: str) -> Iterator[None]:
         """Run one undoable edit. Caller must hold ``ENGINE_LOCK``."""
         self._check_open()
+        self._drop_future()
         if not self._journal_on:
             self._doc.journal_enable()
             self._journal_on = True
@@ -506,32 +653,190 @@ class MuPdfDocument:
             self._check_open()
             return int(self._doc.version_count)
 
+    # ----- pages ------------------------------------------------------------------
+
+    def _check_pages(self, indices: list[int]) -> list[int]:
+        """Return ``indices`` sorted and de-duplicated; raise if empty or out of range."""
+        pages = sorted(set(indices))
+        if not pages:
+            raise EngineError("No pages selected")
+        count = int(self._doc.page_count)
+        if pages[0] < 0 or pages[-1] >= count:
+            raise EngineError(f"Page out of range (1..{count})")
+        return pages
+
+    def rotate_pages(self, indices: list[int], degrees: int) -> None:
+        """Turn pages clockwise by ``degrees`` (one undo step)."""
+        if degrees % 90:
+            raise EngineError("Pages can only be turned in steps of 90 degrees")
+        with ENGINE_LOCK:
+            self._check_open()
+            pages = self._check_pages(indices)
+            with self._edit("rotate"):
+                for number in pages:
+                    page = self._doc[number]
+                    page.set_rotation((page.rotation + degrees) % 360)
+
+    def delete_pages(self, indices: list[int]) -> None:
+        """Remove pages (one undo step). At least one page must remain."""
+        with ENGINE_LOCK:
+            self._check_open()
+            pages = self._check_pages(indices)
+            if len(pages) >= self._doc.page_count:
+                raise EngineError("A PDF must keep at least one page")
+            with self._new_generation() as copy:
+                copy.delete_pages(pages)
+
+    def move_pages(self, indices: list[int], before: int) -> list[int]:
+        """Move pages, in order, to sit before page ``before`` (one undo step)."""
+        with ENGINE_LOCK:
+            self._check_open()
+            pages = self._check_pages(indices)
+            count = int(self._doc.page_count)
+            before = max(0, min(before, count))
+            moving = set(pages)
+            head = [i for i in range(before) if i not in moving]
+            tail = [i for i in range(before, count) if i not in moving]
+            order = head + pages + tail
+            new_positions = list(range(len(head), len(head) + len(pages)))
+            if order == list(range(count)):
+                return new_positions  # nothing moves; no undo step
+            with self._new_generation() as copy:
+                # select() rebuilds the page tree in this order; bookmarks,
+                # links and annotations follow their pages.
+                copy.select(order)
+            return new_positions
+
+    def insert_blank_page(self, at: int, size: PageSize) -> None:
+        """Insert an empty page at position ``at`` (one undo step)."""
+        if size.width <= 0 or size.height <= 0:
+            raise EngineError("Page size must be positive")
+        with ENGINE_LOCK:
+            self._check_open()
+            at = max(0, min(at, int(self._doc.page_count)))
+            with self._new_generation() as copy:
+                copy.new_page(at, width=size.width, height=size.height)
+
+    def insert_files(self, paths: list[Path], at: int) -> int:
+        """Insert PDF and picture files at page ``at`` (one undo step). Return pages added."""
+        if not paths:
+            raise EngineError("No files to insert")
+        with ENGINE_LOCK:
+            self._check_open()
+            at = max(0, min(at, int(self._doc.page_count)))
+            total = 0
+            with self._new_generation() as copy:
+                rows: list[list[Any]] = []
+                for path in paths:
+                    count, file_rows = _insert_source(copy, path, at + total, wrap=False)
+                    rows.extend(file_rows)
+                    total += count
+                _merge_toc(copy, rows, at + total)
+            return total
+
+    def extract_pages(self, indices: list[int]) -> bytes:
+        """Return a new PDF with copies of the given pages, in the given order."""
+        with ENGINE_LOCK:
+            self._check_open()
+            count = int(self._doc.page_count)
+            if not indices or any(not 0 <= i < count for i in indices):
+                raise EngineError(f"Pages must be between 1 and {count}")
+            try:
+                copy = pymupdf.open("pdf", self._doc.tobytes())
+                try:
+                    copy.select(list(indices))
+                    # Full rewrite: objects only the other pages used are dropped.
+                    return bytes(copy.tobytes(garbage=3, deflate=True))
+                finally:
+                    copy.close()
+            except Exception as exc:
+                raise EngineError(f"Could not extract pages: {exc}") from exc
+
+    @property
+    def structure_changed(self) -> bool:
+        """True if pages were inserted, deleted or moved since the file was opened."""
+        with ENGINE_LOCK:
+            return self._doc is not self._root
+
     # ----- undo journal --------------------------------------------------------
+
+    def _position(self) -> int:
+        if not self._journal_on:
+            return 0
+        return int(self._doc.journal_position()[0])
 
     def _can_do(self) -> dict[str, bool]:
         if not self._journal_on:
             return {"undo": False, "redo": False}
         return {k: bool(v) for k, v in self._doc.journal_can_do().items()}
 
+    def _drop_future(self) -> None:
+        """A new edit discards redo history, including later generations."""
+        for gen in self._future:
+            gen.doc.close()
+        self._future.clear()
+        self._branch = None
+
+    @contextmanager
+    def _new_generation(self) -> Iterator[pymupdf.Document]:
+        """Yield a full copy of the document to change; on success it becomes current.
+
+        Caller must hold ``ENGINE_LOCK``. If the body raises, the copy is
+        discarded and the document is unchanged.
+        """
+        self._check_open()
+        try:
+            # No garbage collection: object numbers (annotation ids) stay the same.
+            copy = pymupdf.open("pdf", self._doc.tobytes())
+        except Exception as exc:
+            raise EngineError(f"Could not copy the document: {exc}") from exc
+        try:
+            yield copy
+        except Exception:
+            copy.close()
+            raise
+        self._drop_future()
+        position = self._position()
+        self._past.append(_Generation(self._doc, self._journal_on, self._base, position))
+        self._base += position + 1
+        self._doc = copy
+        self._journal_on = False
+        while len(self._past) > MAX_GENERATIONS:
+            self._past.pop(0).doc.close()
+
+    def _switch(self, gen: _Generation) -> _Generation:
+        """Make ``gen`` current; return the generation that was current."""
+        was = _Generation(self._doc, self._journal_on, self._base, self._branch)
+        self._doc, self._journal_on = gen.doc, gen.journal_on
+        self._base, self._branch = gen.base, gen.branch
+        return was
+
     @property
     def can_undo(self) -> bool:
         """True if an edit can be undone."""
         with ENGINE_LOCK:
-            return not self._closed and self._can_do()["undo"]
+            return not self._closed and (self._can_do()["undo"] or bool(self._past))
 
     @property
     def can_redo(self) -> bool:
         """True if an undone edit can be redone."""
         with ENGINE_LOCK:
-            return not self._closed and self._can_do()["redo"]
+            if self._closed:
+                return False
+            if self._branch is not None and self._position() >= self._branch:
+                return bool(self._future)
+            return self._can_do()["redo"]
 
     @property
     def edit_position(self) -> int:
-        """Number of journal steps currently applied."""
+        """Number of edits currently applied; moves back on undo.
+
+        Counts across generations: each page insert, delete or move is one step.
+        """
         with ENGINE_LOCK:
-            if self._closed or not self._journal_on:
+            if self._closed:
                 return 0
-            return int(self._doc.journal_position()[0])
+            return self._base + self._position()
 
     def undo(self) -> None:
         """Undo the last edit."""
@@ -539,12 +844,17 @@ class MuPdfDocument:
             self._check_open()
             if self._can_do()["undo"]:
                 self._doc.journal_undo()
+            elif self._past:
+                self._future.append(self._switch(self._past.pop()))
 
     def redo(self) -> None:
         """Redo the last undone edit."""
         with ENGINE_LOCK:
             self._check_open()
-            if self._can_do()["redo"]:
+            if self._branch is not None and self._position() >= self._branch:
+                if self._future:
+                    self._past.append(self._switch(self._future.pop()))
+            elif self._can_do()["redo"]:
                 self._doc.journal_redo()
 
     # ----- saving ------------------------------------------------------------------
@@ -557,6 +867,7 @@ class MuPdfDocument:
                 not self._closed
                 and not self._redactions_applied
                 and self._path is not None
+                and self._doc is self._root
                 and bool(self._doc.can_save_incrementally())
             )
 
@@ -568,6 +879,10 @@ class MuPdfDocument:
                 # An incremental save appends to the file, so the original
                 # content would still be in it. Redacted files are rewritten.
                 raise EngineError("A redacted document must be saved as a new file")
+            if self._doc is not self._root:
+                # Pages were added, removed or moved. An incremental save would
+                # leave deleted pages readable in the earlier revision.
+                raise EngineError("A document with page changes must be saved in full")
             if self._path is None or not self._doc.can_save_incrementally():
                 raise EngineError("This document must be saved with Save As")
             try:
@@ -611,6 +926,10 @@ class MuPdfDocument:
         with ENGINE_LOCK:
             if not self._closed:
                 self._closed = True
+                for gen in [*self._past, *self._future]:
+                    gen.doc.close()
+                self._past.clear()
+                self._future.clear()
                 self._doc.close()
 
 
@@ -642,4 +961,31 @@ class MuPdfEngine:
                 doc = pymupdf.open(stream=data, filetype="pdf")
         except Exception as exc:
             raise EngineError(f"Could not open document: {exc}") from exc
+        return MuPdfDocument(doc, None)
+
+    def new_document(self, size: PageSize = LETTER) -> MuPdfDocument:
+        """Create an unsaved document with one blank page."""
+        with ENGINE_LOCK:
+            doc = pymupdf.open()
+            doc.new_page(width=size.width, height=size.height)
+        return MuPdfDocument(doc, None)
+
+    def combine(self, paths: list[Path]) -> MuPdfDocument:
+        """Create an unsaved document from PDF and picture files, in order."""
+        if not paths:
+            raise EngineError("No files to combine")
+        with ENGINE_LOCK:
+            doc = pymupdf.open()
+            try:
+                rows: list[list[Any]] = []
+                for path in paths:
+                    _count, file_rows = _insert_source(doc, path, doc.page_count, wrap=True)
+                    rows.extend(file_rows)
+                doc.set_toc(rows)
+            except EngineError:
+                doc.close()
+                raise
+            except Exception as exc:
+                doc.close()
+                raise EngineError(f"Could not combine the files: {exc}") from exc
         return MuPdfDocument(doc, None)

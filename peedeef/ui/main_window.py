@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from peedeef import APP_NAME, __version__
 from peedeef.core.editing import PALETTE
 from peedeef.core.layout import MARGIN_PX
+from peedeef.core.pages import SplitPart, format_page_ranges, safe_file_stem
 from peedeef.core.recovery import RecoveryStore
 from peedeef.core.redaction import VerificationReport, find_all, verify
 from peedeef.core.search import SearchResults
@@ -50,10 +51,23 @@ from peedeef.engine.base import (
     Box,
     Color,
     EngineError,
+    OutlineItem,
+    PdfDocument,
     PdfEngine,
+    is_image_file,
 )
 from peedeef.ui.document_tab import DocumentTab
 from peedeef.ui.find_bar import FindBar
+from peedeef.ui.page_dialogs import (
+    FILES_FILTER,
+    CombineDialog,
+    InsertDialog,
+    MoveDialog,
+    MoveRequest,
+    PageRangeDialog,
+    SplitDialog,
+    SplitPlan,
+)
 from peedeef.ui.page_view import PageView
 from peedeef.ui.redaction_dialogs import ApplyDialog, FindMarkDialog, ReportDialog
 from peedeef.ui.side_panel import SidePanel
@@ -114,6 +128,20 @@ class MainWindow(QMainWindow):
             self._dialog_apply_options
         )
         self.show_report: Callable[[VerificationReport], None] = self._dialog_report
+        self.confirm: Callable[[str], bool] = self._dialog_confirm
+        self.show_error: Callable[[str], None] = self._dialog_error
+        self.choose_files: Callable[[str], list[Path]] = self._dialog_open_files
+        self.ask_combine: Callable[[list[Path]], list[Path] | None] = self._dialog_combine
+        self.ask_page_range: Callable[[str, str, str, int, str], list[int] | None] = (
+            self._dialog_page_range
+        )
+        self.ask_insert_position: Callable[[str, int, int], int | None] = (
+            self._dialog_insert_position
+        )
+        self.ask_move: Callable[[int, str, int], MoveRequest | None] = self._dialog_move
+        self.ask_split: Callable[[str, int, list[OutlineItem], Path], SplitPlan | None] = (
+            self._dialog_split
+        )
 
         self.setWindowTitle(APP_NAME)
         self.resize(1200, 900)
@@ -150,6 +178,9 @@ class MainWindow(QMainWindow):
         self.side_panel.page_requested.connect(self.go_to_page)
         self.side_panel.annotation_clicked.connect(self._reveal_annotation)
         self.side_panel.annotation_activated.connect(self.edit_annotation_text)
+        self.side_panel.pages_dropped.connect(self.move_pages)
+        self.side_panel.pages_context_requested.connect(self._show_pages_menu)
+        self.side_panel.delete_pages_requested.connect(self.delete_pages)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_panel)
 
         self._page_spin = QSpinBox(self)
@@ -207,6 +238,24 @@ class MainWindow(QMainWindow):
     def _build_actions(self) -> None:
         std = QKeySequence.StandardKey
         self.act_open = self._action("&Open...", QKeySequence(std.Open), self.open_dialog)
+        self.act_new = self._action("&New Blank PDF", QKeySequence(std.New), self.new_blank)
+        self.act_combine = self._action(
+            "Create PDF from &Files...", "Ctrl+Shift+C", lambda: self.create_from_files()
+        )
+        self.act_rotate_left = self._action(
+            "Rotate &Left", "Ctrl+Shift+Left", lambda: self.rotate_pages(-90)
+        )
+        self.act_rotate_right = self._action(
+            "Rotate &Right", "Ctrl+Shift+Right", lambda: self.rotate_pages(90)
+        )
+        self.act_delete_pages = self._action("&Delete Pages...", "Ctrl+Shift+D", self.delete_pages)
+        self.act_insert_blank = self._action("Insert &Blank Page", None, self.insert_blank_page)
+        self.act_insert_file = self._action(
+            "&Insert Pages from File...", "Ctrl+Shift+I", lambda: self.insert_from_files()
+        )
+        self.act_move_pages = self._action("&Move Pages...", None, self.move_pages_dialog)
+        self.act_extract = self._action("&Extract Pages...", "Ctrl+Shift+E", self.extract_pages)
+        self.act_split = self._action("S&plit Document...", None, self.split_document)
         self.act_save = self._action("&Save", QKeySequence(std.Save), lambda: self.save())
         self.act_save_as = self._action("Save &As...", "Ctrl+Shift+S", lambda: self.save_as())
         self.act_undo = self._action("&Undo", QKeySequence(std.Undo), self.undo)
@@ -282,7 +331,7 @@ class MainWindow(QMainWindow):
     def _build_menus(self) -> None:
         bar = self.menuBar()
         file_menu = bar.addMenu("&File")
-        file_menu.addAction(self.act_open)
+        file_menu.addActions([self.act_new, self.act_combine, self.act_open])
         self.recent_menu = QMenu("Open &Recent", self)
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         file_menu.addMenu(self.recent_menu)
@@ -303,6 +352,9 @@ class MainWindow(QMainWindow):
         )
         view_menu.addSeparator()
         view_menu.addAction(self.act_panel)
+
+        pages_menu = bar.addMenu("&Pages")
+        self._add_page_actions(pages_menu)
 
         comment_menu = bar.addMenu("&Comment")
         comment_menu.addActions([self.act_highlight, self.act_underline, self.act_strikeout])
@@ -375,14 +427,50 @@ class MainWindow(QMainWindow):
         )
         self.addToolBar(rb)
 
+        pb = QToolBar("Pages", self)
+        pb.setObjectName("PagesToolbar")
+        pb.setMovable(False)
+        self.act_delete_pages.setIconText("Delete Pages")
+        self.act_insert_file.setIconText("Insert Pages")
+        self.act_extract.setIconText("Extract")
+        pb.addActions(
+            [
+                self.act_rotate_left,
+                self.act_rotate_right,
+                self.act_delete_pages,
+                self.act_insert_file,
+                self.act_extract,
+            ]
+        )
+        self.addToolBar(pb)
+
+    def _add_page_actions(self, menu: QMenu) -> None:
+        menu.addActions([self.act_rotate_left, self.act_rotate_right])
+        menu.addSeparator()
+        menu.addActions([self.act_insert_blank, self.act_insert_file])
+        menu.addActions([self.act_move_pages, self.act_extract, self.act_split])
+        menu.addSeparator()
+        menu.addAction(self.act_delete_pages)
+
+    def _show_pages_menu(self, global_pos: QPoint) -> None:
+        if self.current_tab is None:
+            return
+        menu = QMenu(self)
+        self._add_page_actions(menu)
+        menu.exec(global_pos)
+
     # ----- opening and closing ------------------------------------------------------
 
     def open_dialog(self) -> None:
         """Ask for one or more files and open them."""
         start_dir = str(self._settings.value("last_dir", ""))
-        paths, _ = QFileDialog.getOpenFileNames(self, "Open PDF", start_dir, "PDF files (*.pdf)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Open", start_dir, FILES_FILTER)
+        pictures = [Path(p) for p in paths if is_image_file(Path(p))]
         for path in paths:
-            self.open_path(Path(path))
+            if not is_image_file(Path(path)):
+                self.open_path(Path(path))
+        if pictures:
+            self.create_from_files(pictures, ask=False)
 
     def open_path(self, path: Path, *, interactive: bool = True) -> bool:
         """Open ``path`` in a new tab, or switch to it if already open.
@@ -776,14 +864,14 @@ class MainWindow(QMainWindow):
         tab = self.current_tab
         if tab is not None and tab.session.editor.can_undo:
             tab.session.editor.undo()
-            self._after_edit(tab, None)
+            self._after_page_change(tab)
 
     def redo(self) -> None:
         """Redo the last undone edit in the active document."""
         tab = self.current_tab
         if tab is not None and tab.session.editor.can_redo:
             tab.session.editor.redo()
-            self._after_edit(tab, None)
+            self._after_page_change(tab)
 
     # ----- redaction ------------------------------------------------------------------
 
@@ -940,6 +1028,235 @@ class MainWindow(QMainWindow):
             menu.addAction(self.act_select_all)
         menu.exec(global_pos)
 
+    # ----- pages and creation ----------------------------------------------------------------
+
+    def _target_pages(self, tab: DocumentTab) -> list[int]:
+        """Pages selected in the thumbnail list, else the current page."""
+        selected = self.side_panel.selected_pages() if self.side_panel_tab() is tab else []
+        return selected or [tab.session.current_page]
+
+    def _after_page_change(
+        self, tab: DocumentTab, select: list[int] | None = None, show: int | None = None
+    ) -> None:
+        """Refresh the view, thumbnails and comments after pages changed (or undo/redo)."""
+        if tab.search is not None:
+            tab.search = None
+        page = show if show is not None else tab.session.current_page
+        page = tab.session.go_to(page)
+        tab.page_view.reload_document(page)
+        tab.thumbnails.clear()
+        if self.side_panel_tab() is tab:
+            self.side_panel.set_document(tab)
+            if select:
+                self.side_panel.select_pages(select)
+        self._refresh_titles()
+        self._update_controls()
+
+    def _page_edit(self, tab: DocumentTab, action: Callable[[], object]) -> bool:
+        """Run a page edit with a wait cursor; show any error. Return True on success."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            action()
+        except EngineError as exc:
+            QApplication.restoreOverrideCursor()
+            self.show_error(str(exc))
+            self.statusBar().showMessage(str(exc), 8000)
+            return False
+        QApplication.restoreOverrideCursor()
+        return True
+
+    def rotate_pages(self, degrees: int) -> None:
+        """Turn the selected pages (or the current page) by ``degrees`` clockwise."""
+        tab = self.current_tab
+        if tab is None:
+            return
+        pages = self._target_pages(tab)
+        if self._page_edit(tab, lambda: tab.session.editor.rotate_pages(pages, degrees)):
+            self._after_page_change(tab, pages)
+            self.statusBar().showMessage(
+                f"Turned page(s) {format_page_ranges(pages)} {'right' if degrees > 0 else 'left'}.",
+                4000,
+            )
+
+    def delete_pages(self) -> None:
+        """Delete the selected pages (or the current page) after asking."""
+        tab = self.current_tab
+        if tab is None:
+            return
+        pages = self._target_pages(tab)
+        label = format_page_ranges(pages)
+        if len(pages) >= tab.session.page_count:
+            self.statusBar().showMessage("A PDF must keep at least one page.", 5000)
+            return
+        if not self.confirm(
+            f"Delete page(s) {label}?\n\nYou can undo this until you close the file. "
+            "Saving rewrites the whole file, so the deleted pages are gone from it."
+        ):
+            return
+        if self._page_edit(tab, lambda: tab.session.editor.delete_pages(pages)):
+            self._after_page_change(tab, show=pages[0])
+            self.statusBar().showMessage(f"Deleted page(s) {label}.", 5000)
+
+    def insert_blank_page(self) -> None:
+        """Insert a blank page after the selected pages (or the current page)."""
+        tab = self.current_tab
+        if tab is None:
+            return
+        at = self._target_pages(tab)[-1] + 1
+        if self._page_edit(tab, lambda: tab.session.editor.insert_blank_page(at)):
+            self._after_page_change(tab, [at], at)
+
+    def insert_from_files(self, paths: list[Path] | None = None) -> int:
+        """Insert pages from PDF or picture files. Return the number of pages added."""
+        tab = self.current_tab
+        if tab is None:
+            return 0
+        if paths is None:
+            paths = self.choose_files("Insert Pages from Files")
+        if not paths:
+            return 0
+        names = ", ".join(p.name for p in paths[:3]) + (" ..." if len(paths) > 3 else "")
+        at = self.ask_insert_position(
+            f"Insert the pages of: {names}", tab.session.page_count, self._target_pages(tab)[-1]
+        )
+        if at is None:
+            return 0
+        added: list[int] = []
+        if not self._page_edit(
+            tab, lambda: added.append(tab.session.editor.insert_files(paths, at))
+        ):
+            return 0
+        self._after_page_change(tab, list(range(at, at + added[0])), at)
+        self._remember_dir(paths[0])
+        self.statusBar().showMessage(f"Inserted {added[0]} page(s).", 5000)
+        return added[0]
+
+    def move_pages_dialog(self) -> None:
+        """Ask which pages to move and where, then move them."""
+        tab = self.current_tab
+        if tab is None:
+            return
+        pages = self._target_pages(tab)
+        request = self.ask_move(tab.session.page_count, format_page_ranges(pages), pages[-1])
+        if request is not None:
+            self.move_pages(request.pages, request.before)
+
+    def move_pages(self, pages: list[int], before: int) -> None:
+        """Move ``pages`` so they sit before page ``before`` (thumbnail drag or Move Pages)."""
+        tab = self.current_tab
+        if tab is None or not pages:
+            return
+        moved: list[list[int]] = []
+        if self._page_edit(tab, lambda: moved.append(tab.session.editor.move_pages(pages, before))):
+            self._after_page_change(tab, moved[0], moved[0][0])
+
+    def extract_pages(self) -> bool:
+        """Copy pages into a new, unsaved document in a new tab."""
+        tab = self.current_tab
+        if tab is None:
+            return False
+        pages = self.ask_page_range(
+            "Extract Pages",
+            "Pages to copy into a new document:",
+            "Extract",
+            tab.session.page_count,
+            format_page_ranges(self._target_pages(tab)),
+        )
+        if not pages:
+            return False
+        data: list[bytes] = []
+        if not self._page_edit(tab, lambda: data.append(tab.session.editor.extract_pages(pages))):
+            return False
+        stem = Path(tab.session.file_label).stem
+        name = safe_file_stem(f"{stem} pages {format_page_ranges(pages)}")
+        return self._open_new(self._engine.open_bytes(data[0]), name) is not None
+
+    def split_document(self) -> int:
+        """Split the document into several files. Return how many were written."""
+        tab = self.current_tab
+        if tab is None:
+            return 0
+        if tab.session.editor.redacted:
+            self.statusBar().showMessage(
+                "Save the redacted file first, then split the saved copy.", 8000
+            )
+            return 0
+        doc = tab.session.document
+        stem = safe_file_stem(Path(tab.session.file_label).stem, "document")
+        folder = doc.path.parent if doc.path else Path(str(self._settings.value("last_dir", "")))
+        plan = self.ask_split(stem, doc.page_count, doc.outline(), folder)
+        if plan is None:
+            return 0
+        targets = [(plan.folder / part.name, part) for part in plan.parts]
+        existing = [path for path, _ in targets if path.exists()]
+        if existing and not self.confirm(
+            f"{len(existing)} file(s) already exist in {plan.folder}, for example "
+            f"{existing[0].name}. Replace them?"
+        ):
+            return 0
+        written = 0
+
+        def write_all() -> None:
+            nonlocal written
+            for path, part in targets:
+                self._write_part(tab, path, part)
+                written += 1
+
+        ok = self._page_edit(tab, write_all)
+        message = f"Wrote {written} file(s) to {plan.folder}."
+        if not ok:
+            message = f"Split stopped after {written} file(s). " + message
+        self.statusBar().showMessage(message, 8000)
+        return written
+
+    def _write_part(self, tab: DocumentTab, path: Path, part: SplitPart) -> None:
+        data = tab.session.editor.extract_pages(part.pages)
+        try:
+            path.write_bytes(data)
+        except OSError as exc:
+            raise EngineError(f"Could not write {path.name}: {exc}") from exc
+
+    def new_blank(self) -> bool:
+        """Open a new, unsaved document with one blank Letter page."""
+        return self._open_new(self._engine.new_document(), "Untitled") is not None
+
+    def create_from_files(self, paths: list[Path] | None = None, *, ask: bool = True) -> bool:
+        """Combine PDF and picture files, in order, into a new unsaved document."""
+        if paths is None:
+            paths = self.choose_files("Create PDF from Files")
+            if not paths:
+                return False
+        if ask:
+            chosen = self.ask_combine(paths)
+            if not chosen:
+                return False
+            paths = chosen
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            doc = self._engine.combine(paths)
+        except EngineError as exc:
+            QApplication.restoreOverrideCursor()
+            self.show_error(str(exc))
+            self.statusBar().showMessage(str(exc), 8000)
+            return False
+        QApplication.restoreOverrideCursor()
+        self._remember_dir(paths[0])
+        name = paths[0].stem if len(paths) == 1 else "Combined"
+        return self._open_new(doc, safe_file_stem(name, "Combined")) is not None
+
+    def _open_new(self, doc: PdfDocument, name: str) -> DocumentTab | None:
+        """Show an in-memory document in a new tab as unsaved work."""
+        session = DocumentSession(doc, self.author)
+        session.display_name = name
+        session.editor.mark_dirty()
+        tab = self._add_tab(session, tooltip=f"{name} (not saved yet)")
+        self._refresh_titles()
+        self.statusBar().showMessage(f"Created {name}. Use Save to write it to a file.", 6000)
+        return tab
+
+    def _remember_dir(self, path: Path) -> None:
+        self._settings.setValue("last_dir", str(path.resolve().parent))
+
     # ----- saving and recovery ----------------------------------------------------------------
 
     def save(self, tab: DocumentTab | None = None) -> bool:
@@ -948,8 +1265,14 @@ class MainWindow(QMainWindow):
         if tab is None:
             return False
         doc = tab.session.document
-        if tab.session.editor.redacted or not doc.can_save_in_place:
+        if tab.session.editor.redacted:
             # A redacted file is always rewritten in full, never appended to.
+            return self.save_as(tab)
+        if doc.path is not None and doc.structure_changed:
+            # Pages were deleted or moved: rewrite the whole file in place so
+            # no earlier revision (with the deleted pages) stays inside it.
+            return self.save_as(tab, doc.path)
+        if not doc.can_save_in_place:
             return self.save_as(tab)
         try:
             doc.save()
@@ -1120,6 +1443,46 @@ class MainWindow(QMainWindow):
     def _dialog_report(self, report: VerificationReport) -> None:
         ReportDialog(report, self).exec()
 
+    def _dialog_error(self, text: str) -> None:
+        QMessageBox.warning(self, APP_NAME, text)
+
+    def _dialog_confirm(self, text: str) -> bool:
+        answer = QMessageBox.question(self, APP_NAME, text)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _dialog_open_files(self, title: str) -> list[Path]:
+        start = str(self._settings.value("last_dir", ""))
+        paths, _ = QFileDialog.getOpenFileNames(self, title, start, FILES_FILTER)
+        return [Path(p) for p in paths]
+
+    def _dialog_combine(self, paths: list[Path]) -> list[Path] | None:
+        dialog = CombineDialog(paths, str(self._settings.value("last_dir", "")), self)
+        if dialog.exec() != CombineDialog.DialogCode.Accepted:
+            return None
+        return dialog.paths()
+
+    def _dialog_page_range(
+        self, title: str, prompt: str, ok_text: str, count: int, initial: str
+    ) -> list[int] | None:
+        dialog = PageRangeDialog(title, prompt, count, initial, self, ok_text)
+        return dialog.pages if dialog.exec() == PageRangeDialog.DialogCode.Accepted else None
+
+    def _dialog_insert_position(self, what: str, count: int, page: int) -> int | None:
+        dialog = InsertDialog(what, count, page, self)
+        if dialog.exec() != InsertDialog.DialogCode.Accepted:
+            return None
+        return dialog.position.index()
+
+    def _dialog_move(self, count: int, initial: str, target: int) -> MoveRequest | None:
+        dialog = MoveDialog(count, initial, target, self)
+        return dialog.request() if dialog.exec() == MoveDialog.DialogCode.Accepted else None
+
+    def _dialog_split(
+        self, stem: str, count: int, outline: list[OutlineItem], folder: Path
+    ) -> SplitPlan | None:
+        dialog = SplitDialog(stem, count, outline, folder, self)
+        return dialog.plan if dialog.exec() == SplitDialog.DialogCode.Accepted else None
+
     def _dialog_save_path(self, suggested: str) -> Path | None:
         start = Path(str(self._settings.value("last_dir", ""))) / suggested
         path, _ = QFileDialog.getSaveFileName(self, "Save As", str(start), "PDF files (*.pdf)")
@@ -1162,6 +1525,17 @@ class MainWindow(QMainWindow):
         self.act_delete_annot.setEnabled(has_annot)
         self.act_save.setEnabled(has_doc)
         self.act_save_as.setEnabled(has_doc)
+        for act in (
+            self.act_rotate_left,
+            self.act_rotate_right,
+            self.act_delete_pages,
+            self.act_insert_blank,
+            self.act_insert_file,
+            self.act_move_pages,
+            self.act_extract,
+            self.act_split,
+        ):
+            act.setEnabled(has_doc)
         self.act_undo.setEnabled(tab is not None and tab.session.editor.can_undo)
         self.act_redo.setEnabled(tab is not None and tab.session.editor.can_redo)
         self._page_spin.setEnabled(has_doc)
@@ -1184,16 +1558,27 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802 (Qt name)
         """Accept drags that carry a local .pdf file."""
         urls = event.mimeData().urls()
-        if any(u.isLocalFile() and u.toLocalFile().lower().endswith(".pdf") for u in urls):
+        if any(
+            u.isLocalFile()
+            and (u.toLocalFile().lower().endswith(".pdf") or is_image_file(Path(u.toLocalFile())))
+            for u in urls
+        ):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 (Qt name)
-        """Open every dropped .pdf file."""
+        """Open every dropped .pdf file; turn dropped pictures into one new PDF."""
         opened = False
+        pictures: list[Path] = []
         for url in event.mimeData().urls():
             local = url.toLocalFile()
-            if url.isLocalFile() and local.lower().endswith(".pdf"):
+            if not url.isLocalFile():
+                continue
+            if local.lower().endswith(".pdf"):
                 opened = self.open_path(Path(local)) or opened
+            elif is_image_file(Path(local)):
+                pictures.append(Path(local))
+        if pictures:
+            opened = self.create_from_files(pictures, ask=False) or opened
         if opened:
             event.acceptProposedAction()
 
