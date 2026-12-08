@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QDrag,
@@ -31,14 +31,49 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from peedeef.engine.base import Annotation, AnnotKind, EngineError, RenderedPage
+from peedeef.engine.base import Annotation, AnnotKind, EngineError, PageSize, RenderedPage
 from peedeef.ui.document_tab import DocumentTab
 from peedeef.ui.render_worker import RenderRequest, RenderWorker
 
 THUMB_WIDTH_PX = 120
+THUMB_HEIGHT_PX = 156
+# Each thumbnail sits in a fixed grid cell: icon plus page number plus a gap.
+CELL_WIDTH_PX = THUMB_WIDTH_PX + 28
+CELL_HEIGHT_PX = THUMB_HEIGHT_PX + 40
+THUMBS_STYLE = """
+QListWidget { background: #3c4043; border: none; }
+QListWidget::item { color: #e8eaed; border: 2px solid transparent; border-radius: 4px;
+                    padding: 3px; }
+QListWidget::item:hover { background: rgba(255, 255, 255, 30); }
+QListWidget::item:selected { background: rgba(0, 120, 215, 110); border: 2px solid #4da3ff;
+                             color: white; }
+"""
 PAGE_ROLE = Qt.ItemDataRole.UserRole
 PAGES_MIME = "application/x-peedeef-pages"
 DROP_LINE = QColor(0, 120, 215)
+
+
+def _thumb_scale(size: PageSize) -> float:
+    """Zoom that fits a page inside the thumbnail box."""
+    return min(THUMB_WIDTH_PX / max(size.width, 1.0), THUMB_HEIGHT_PX / max(size.height, 1.0))
+
+
+def _placeholder(scale: float, size: PageSize) -> QIcon:
+    """Blank page shown until the real thumbnail is rendered."""
+    pix = QPixmap(max(1, round(size.width * scale)), max(1, round(size.height * scale)))
+    pix.fill(QColor("white"))
+    painter = QPainter(pix)
+    painter.setPen(QColor("#9aa0a6"))
+    painter.drawRect(0, 0, pix.width() - 1, pix.height() - 1)
+    painter.end()
+    return _icon(pix)
+
+
+def _icon(pix: QPixmap) -> QIcon:
+    """Icon that looks the same when selected (the item frame shows the selection)."""
+    icon = QIcon(pix)
+    icon.addPixmap(pix, QIcon.Mode.Selected)
+    return icon
 
 
 class ThumbnailList(QListWidget):
@@ -59,6 +94,22 @@ class ThumbnailList(QListWidget):
         self.viewport().setAcceptDrops(True)
         self._press: QPoint | None = None
         self._drop_row: int | None = None
+        self.setViewMode(QListView.ViewMode.IconMode)
+        # Left to right with wrapping: one column when the panel is narrow,
+        # more columns as it gets wider.
+        self.setFlow(QListView.Flow.LeftToRight)
+        self.setWrapping(True)
+        self.setMovement(QListView.Movement.Static)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setIconSize(QSize(THUMB_WIDTH_PX, THUMB_HEIGHT_PX))
+        self.setGridSize(QSize(CELL_WIDTH_PX, CELL_HEIGHT_PX))
+        self.setUniformItemSizes(True)
+        self.setWordWrap(False)
+        self.setStyleSheet(THUMBS_STYLE)
+
+    def columns(self) -> int:
+        """Thumbnails per row at the current width."""
+        return max(1, self.viewport().width() // CELL_WIDTH_PX)
 
     def selected_pages(self) -> list[int]:
         """Selected page indices in page order."""
@@ -74,6 +125,8 @@ class ThumbnailList(QListWidget):
             return 0 if pos.y() < first.top() else self.count()
         rect = self.visualItemRect(item)
         row = self.row(item)
+        if self.columns() > 1:  # side by side: left half drops before, right half after
+            return row if pos.x() < rect.center().x() else row + 1
         return row if pos.y() < rect.center().y() else row + 1
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
@@ -169,13 +222,16 @@ class ThumbnailList(QListWidget):
         super().paintEvent(event)
         if self._drop_row is None or self.count() == 0:
             return
-        if self._drop_row < self.count():
-            y = self.visualItemRect(self.item(self._drop_row)).top() - 3
-        else:
-            y = self.visualItemRect(self.item(self.count() - 1)).bottom() + 3
         painter = QPainter(self.viewport())
-        painter.setPen(QPen(DROP_LINE, 3))
-        painter.drawLine(4, y, self.viewport().width() - 4, y)
+        painter.setPen(QPen(DROP_LINE, 4))
+        after = self._drop_row >= self.count()
+        rect = self.visualItemRect(self.item(self.count() - 1 if after else self._drop_row))
+        if self.columns() > 1:
+            x = rect.right() + 2 if after else rect.left() - 2
+            painter.drawLine(x, rect.top() + 4, x, rect.bottom() - 4)
+        else:
+            y = rect.bottom() + 2 if after else rect.top() - 2
+            painter.drawLine(rect.left() + 4, y, rect.right() - 4, y)
         painter.end()
 
 
@@ -209,18 +265,6 @@ class SidePanel(QDockWidget):
         self.thumbs.customContextMenuRequested.connect(
             lambda pos: self.pages_context_requested.emit(self.thumbs.viewport().mapToGlobal(pos))
         )
-        self.thumbs.setViewMode(QListView.ViewMode.IconMode)
-        self.thumbs.setFlow(QListView.Flow.TopToBottom)
-        self.thumbs.setWrapping(False)
-        self.thumbs.setMovement(QListView.Movement.Static)
-        self.thumbs.setResizeMode(QListView.ResizeMode.Adjust)
-        self.thumbs.setIconSize(QSize(THUMB_WIDTH_PX, round(THUMB_WIDTH_PX * 1.3)))
-        self.thumbs.setSpacing(6)
-        self.thumbs.setUniformItemSizes(True)
-        self._relayout = QTimer(self)
-        self._relayout.setSingleShot(True)
-        self._relayout.setInterval(50)
-        self._relayout.timeout.connect(self.thumbs.doItemsLayout)
         self.thumbs.itemClicked.connect(lambda item: self.page_requested.emit(item.data(PAGE_ROLE)))
 
         self.bookmarks = QTreeWidget()
@@ -256,20 +300,18 @@ class SidePanel(QDockWidget):
             self._worker.submit([], self._generation)
             return
         doc = tab.session.document
-        placeholder = QIcon()
+        sizes = doc.page_sizes()
         for i in range(tab.session.page_count):
-            item = QListWidgetItem(tab.thumbnails.get(i, placeholder), str(i + 1))
+            icon = tab.thumbnails.get(i) or _placeholder(_thumb_scale(sizes[i]), sizes[i])
+            item = QListWidgetItem(icon, str(i + 1))
             item.setData(PAGE_ROLE, i)
             item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
             self.thumbs.addItem(item)
         self._fill_bookmarks(tab)
         self.refresh_comments()
         missing = [i for i in range(tab.session.page_count) if i not in tab.thumbnails]
-        sizes = doc.page_sizes()
         requests = [
-            RenderRequest(
-                id(tab), doc, i, THUMB_WIDTH_PX / max(sizes[i].width, 1.0), self._generation
-            )
+            RenderRequest(id(tab), doc, i, _thumb_scale(sizes[i]), self._generation)
             for i in missing
         ]
         self._worker.submit(requests, self._generation)
@@ -370,12 +412,8 @@ class SidePanel(QDockWidget):
         painter.setPen(QColor("#9aa0a6"))
         painter.drawRect(0, 0, pixmap.width() - 1, pixmap.height() - 1)
         painter.end()
-        icon = QIcon(pixmap)
+        icon = _icon(pixmap)
         self._tab.thumbnails[index] = icon
         item = self.thumbs.item(index)
         if item is not None:
             item.setIcon(icon)
-            # Uniform item sizes are measured from placeholder icons; re-measure
-            # once real ones arrive (else items stay dot-sized after Save As).
-            # The timer coalesces a burst of thumbnails into one layout pass.
-            self._relayout.start()

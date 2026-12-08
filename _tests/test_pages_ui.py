@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pymupdf
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, Qt
 
 from peedeef.core.pages import SplitPart
 from peedeef.engine.base import AnnotKind, ApplyOptions, Box, PageSize
@@ -78,7 +78,7 @@ def test_delete_cancel_and_last_page_guard(window_factory, tmp_path) -> None:
     assert "at least one page" in w.statusBar().currentMessage()
 
 
-def test_thumbnail_drop_moves_pages(window_factory, tmp_path) -> None:
+def test_thumbnail_drop_moves_pages(window_factory, qtbot, tmp_path) -> None:
     w = window_factory()
     w.open_path(make(tmp_path / "a.pdf", "A", 4), interactive=False)
     w.side_panel.thumbs.pages_dropped.emit([3], 0)
@@ -90,6 +90,15 @@ def test_thumbnail_drop_moves_pages(window_factory, tmp_path) -> None:
     assert thumbs.drop_row(QPoint(first.center().x(), first.top() + 2)) == 0
     assert thumbs.drop_row(QPoint(first.center().x(), first.bottom() - 2)) == 1
     assert thumbs.drop_row(QPoint(last.center().x(), last.bottom() + 40)) == 4
+
+    # A wide panel shows thumbnails side by side; left and right halves decide.
+    w.resizeDocks([w.side_panel], [520], Qt.Orientation.Horizontal)
+    qtbot.wait(50)
+    assert thumbs.columns() > 1
+    second = thumbs.visualItemRect(thumbs.item(1))
+    assert second.top() == first.top() and second.left() > first.right()
+    assert thumbs.drop_row(QPoint(second.left() + 5, second.center().y())) == 1
+    assert thumbs.drop_row(QPoint(second.right() - 5, second.center().y())) == 2
 
 
 def test_move_dialog_hook(window_factory, tmp_path) -> None:
@@ -254,3 +263,20 @@ def test_dialogs_build_and_validate(qtbot, tmp_path) -> None:
     combine.files.setCurrentRow(1)
     combine._shift(-1)
     assert [p.name for p in combine.paths()] == ["b.png", "a.pdf"]
+
+
+def test_press_and_drag_on_thumbnail_starts_page_drag(window_factory, qtbot, tmp_path) -> None:
+    from PySide6.QtTest import QTest
+
+    w = window_factory()
+    w.open_path(make(tmp_path / "a.pdf", "A", 3), interactive=False)
+    thumbs = w.side_panel.thumbs
+    started: list[list[int]] = []
+    thumbs._start_drag = lambda _item: started.append(thumbs.selected_pages())
+    rect = thumbs.visualItemRect(thumbs.item(1))
+    QTest.mouseClick(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+    assert thumbs.selected_pages() == [1]
+    QTest.mousePress(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+    QTest.mouseMove(thumbs.viewport(), rect.center() + QPoint(0, 40))
+    QTest.mouseRelease(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+    assert started == [[1]]
