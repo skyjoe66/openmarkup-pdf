@@ -199,6 +199,23 @@ class PageView(QAbstractScrollArea):
         self.verticalScrollBar().setValue(round(self._layout.page_rect(index).y - MARGIN_PX / 2))
         self._set_current(index)
 
+    def scroll_to_point(self, page: int, top: float) -> None:
+        """Scroll so the point ``top`` points down page ``page`` is at the top of the view."""
+        if not self.has_page():
+            return
+        page = max(0, min(page, len(self._sizes) - 1))
+        r = self._layout.page_rect(page)
+        self.verticalScrollBar().setValue(round(r.y + top * self._zoom - MARGIN_PX / 2))
+        self._set_current(page)
+
+    def view_top(self, page: int) -> float:
+        """Points from the top of ``page`` to the top of the view (0 if the page starts lower)."""
+        if not self.has_page():
+            return 0.0
+        r = self._layout.page_rect(page)
+        offset = (self.verticalScrollBar().value() - r.y) / self._zoom
+        return max(0.0, min(offset, self._sizes[page].height))
+
     def scroll_to_box(self, page: int, box: Box) -> None:
         """Scroll so ``box`` on ``page`` is visible, about a third of the way down."""
         if not self.has_page():

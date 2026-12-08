@@ -14,6 +14,7 @@ from peedeef.engine.base import (
     Box,
     Color,
     EngineError,
+    OutlineItem,
     PageSize,
     PdfDocument,
     Word,
@@ -166,6 +167,13 @@ class Editor:
         if self.redacted:
             raise EngineError(REDACTED_PAGES_MESSAGE)
         return self._doc.extract_pages(pages)
+
+    # ----- bookmarks -----------------------------------------------------------
+
+    def set_outline(self, items: list[OutlineItem]) -> None:
+        """Replace the bookmark tree (one undo step)."""
+        self._before_edit()
+        self._doc.set_outline(items)
 
     # ----- redaction ---------------------------------------------------------
 

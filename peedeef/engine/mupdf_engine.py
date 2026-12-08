@@ -338,11 +338,41 @@ class MuPdfDocument:
         """Return bookmarks; PyMuPDF pages are 1-based, ours are 0-based."""
         with ENGINE_LOCK:
             self._check_open()
-            toc = self._doc.get_toc(simple=True)
-        return [
-            OutlineItem(level=int(lvl), title=str(title), page=int(pg) - 1 if pg > 0 else -1)
-            for lvl, title, pg in toc
-        ]
+            items: list[OutlineItem] = []
+            for lvl, title, pg, dest in self._doc.get_toc(simple=False):
+                page = int(pg) - 1 if pg > 0 else -1
+                top: float | None = None
+                if (
+                    page >= 0
+                    and isinstance(dest, dict)
+                    and dest.get("kind") == pymupdf.LINK_GOTO
+                    and isinstance(dest.get("to"), pymupdf.Point)
+                ):
+                    point = dest["to"] * self._doc[page].rotation_matrix
+                    top = max(0.0, float(point.y))
+                items.append(OutlineItem(level=int(lvl), title=str(title), page=page, top=top))
+            return items
+
+    def set_outline(self, items: list[OutlineItem]) -> None:
+        """Replace the bookmark tree (one undo step)."""
+        with ENGINE_LOCK:
+            self._check_open()
+            count = int(self._doc.page_count)
+            rows: list[list[Any]] = []
+            previous = 0
+            for item in items:
+                level = max(1, min(item.level, previous + 1))
+                previous = level
+                title = item.title.strip() or "Untitled"
+                if 0 <= item.page < count:
+                    to = pymupdf.Point(0, item.top or 0) * self._doc[item.page].derotation_matrix
+                    dest = {"kind": pymupdf.LINK_GOTO, "page": item.page, "to": to, "zoom": 0}
+                    rows.append([level, title, item.page + 1, dest])
+                else:
+                    rows.append([level, title, -1])
+            # MuPDF cannot journal new outline objects either, so this is a copy step.
+            with self._new_generation() as copy:
+                copy.set_toc(rows)
 
     # ----- annotations ------------------------------------------------------
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QDropEvent,
     QIcon,
     QImage,
     QKeyEvent,
@@ -28,7 +29,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from peedeef.engine.base import Annotation, AnnotKind, EngineError, PageSize, RenderedPage
+from peedeef.engine.base import (
+    Annotation,
+    AnnotKind,
+    EngineError,
+    OutlineItem,
+    PageSize,
+    RenderedPage,
+)
 from peedeef.ui.document_tab import DocumentTab
 from peedeef.ui.render_worker import RenderRequest, RenderWorker
 
@@ -265,10 +273,203 @@ class ThumbnailList(QListWidget):
         painter.end()
 
 
+TOP_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class BookmarkTree(QTreeWidget):
+    """Bookmark tree the user can edit. Every change emits the whole new outline.
+
+    Drag a bookmark onto another to nest it, or between two to reorder;
+    Alt+arrow keys do the same from the keyboard. The window saves the
+    outline to the document; on undo it rebuilds the tree from the document.
+    """
+
+    outline_edited = Signal(list)  # list[OutlineItem]
+    rename_requested = Signal(object)  # QTreeWidgetItem
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        """Set up in-place drag and drop."""
+        super().__init__(parent)
+        self.setHeaderHidden(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.itemDoubleClicked.connect(lambda item, _col: self.rename_requested.emit(item))
+
+    def fill(self, outline: list[OutlineItem]) -> None:
+        """Rebuild the tree from ``outline``."""
+        self.clear()
+        parents: list[QTreeWidgetItem] = []
+        for entry in outline:
+            item = self.make_item(entry.title, entry.page, entry.top)
+            del parents[entry.level - 1 :]
+            if parents:
+                parents[-1].addChild(item)
+            else:
+                self.addTopLevelItem(item)
+            parents.append(item)
+        self.expandToDepth(0)
+
+    @staticmethod
+    def make_item(title: str, page: int, top: float | None) -> QTreeWidgetItem:
+        """A tree item for one bookmark."""
+        item = QTreeWidgetItem([title])
+        item.setData(0, PAGE_ROLE, page)
+        item.setData(0, TOP_ROLE, top)
+        item.setToolTip(0, f"Page {page + 1}" if page >= 0 else "Points nowhere in this file")
+        item.setFlags(
+            Qt.ItemFlag.ItemIsSelectable
+            | Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsDragEnabled
+            | Qt.ItemFlag.ItemIsDropEnabled
+        )
+        return item
+
+    def outline(self) -> list[OutlineItem]:
+        """The bookmarks as shown, depth first."""
+        result: list[OutlineItem] = []
+
+        def walk(item: QTreeWidgetItem, level: int) -> None:
+            top = item.data(0, TOP_ROLE)
+            result.append(
+                OutlineItem(
+                    level,
+                    item.text(0),
+                    int(item.data(0, PAGE_ROLE)),
+                    float(top) if top is not None else None,
+                )
+            )
+            for i in range(item.childCount()):
+                if (child := item.child(i)) is not None:
+                    walk(child, level + 1)
+
+        for i in range(self.topLevelItemCount()):
+            if (top_item := self.topLevelItem(i)) is not None:
+                walk(top_item, 1)
+        return result
+
+    def changed(self) -> None:
+        """Report the current tree as the new outline."""
+        self.outline_edited.emit(self.outline())
+
+    def _siblings(self, item: QTreeWidgetItem) -> tuple[QTreeWidgetItem | None, int]:
+        parent = item.parent()
+        index = parent.indexOfChild(item) if parent else self.indexOfTopLevelItem(item)
+        return parent, index
+
+    def _take(self, item: QTreeWidgetItem) -> None:
+        parent, index = self._siblings(item)
+        if parent is not None:
+            parent.takeChild(index)
+        else:
+            self.takeTopLevelItem(index)
+
+    def _put(self, item: QTreeWidgetItem, parent: QTreeWidgetItem | None, index: int) -> None:
+        expanded = item.isExpanded()
+        if parent is not None:
+            parent.insertChild(index, item)
+            parent.setExpanded(True)
+        else:
+            self.insertTopLevelItem(index, item)
+        item.setExpanded(expanded)
+        self.setCurrentItem(item)
+
+    def add(self, title: str, page: int, top: float | None) -> QTreeWidgetItem:
+        """Add a bookmark after the selected one (same level), or at the end."""
+        item = self.make_item(title, page, top)
+        current = self.currentItem()
+        if current is None:
+            self._put(item, None, self.topLevelItemCount())
+        else:
+            parent, index = self._siblings(current)
+            self._put(item, parent, index + 1)
+        self.changed()
+        return item
+
+    def rename(self, item: QTreeWidgetItem, title: str) -> None:
+        """Change a bookmark's title."""
+        if title.strip() and title != item.text(0):
+            item.setText(0, title.strip())
+            self.changed()
+
+    def remove(self, item: QTreeWidgetItem) -> None:
+        """Delete a bookmark and the bookmarks nested under it."""
+        self._take(item)
+        self.changed()
+
+    def shift(self, item: QTreeWidgetItem, step: int) -> None:
+        """Move up (-1) or down (+1) among its siblings."""
+        parent, index = self._siblings(item)
+        count = parent.childCount() if parent else self.topLevelItemCount()
+        if 0 <= index + step < count:
+            self._take(item)
+            self._put(item, parent, index + step)
+            self.changed()
+
+    def indent(self, item: QTreeWidgetItem) -> None:
+        """Nest under the bookmark just above it."""
+        parent, index = self._siblings(item)
+        if index == 0:
+            return
+        above = parent.child(index - 1) if parent else self.topLevelItem(index - 1)
+        if above is None:
+            return
+        self._take(item)
+        self._put(item, above, above.childCount())
+        self.changed()
+
+    def outdent(self, item: QTreeWidgetItem) -> None:
+        """Move out one level, just after its parent."""
+        parent, _index = self._siblings(item)
+        if parent is None:
+            return
+        grand, parent_index = self._siblings(parent)
+        self._take(item)
+        self._put(item, grand, parent_index + 1)
+        self.changed()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 (Qt name)
+        """Let Qt move the item, then report the new outline."""
+        before = self.outline()
+        super().dropEvent(event)
+        if self.outline() != before:
+            self.changed()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt name)
+        """Delete removes; F2 renames; Alt+arrows reorder and nest."""
+        item = self.currentItem()
+        alt = event.modifiers() & Qt.KeyboardModifier.AltModifier
+        key = event.key()
+        if item is not None:
+            if key == Qt.Key.Key_Delete:
+                self.remove(item)
+            elif key == Qt.Key.Key_F2:
+                self.rename_requested.emit(item)
+            elif alt and key == Qt.Key.Key_Up:
+                self.shift(item, -1)
+            elif alt and key == Qt.Key.Key_Down:
+                self.shift(item, 1)
+            elif alt and key == Qt.Key.Key_Right:
+                self.indent(item)
+            elif alt and key == Qt.Key.Key_Left:
+                self.outdent(item)
+            else:
+                super().keyPressEvent(event)
+                return
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class SidePanel(QDockWidget):
     """Dockable panel: Pages (thumbnails) and Bookmarks."""
 
     page_requested = Signal(int)
+    position_requested = Signal(int, float)  # page, points from its top
+    bookmarks_edited = Signal(list)  # list[OutlineItem]
+    bookmark_rename_requested = Signal(object)  # QTreeWidgetItem
+    bookmarks_context_requested = Signal(QPoint)  # global position
     pages_dropped = Signal(list, int)  # pages, insert-before index
     pages_context_requested = Signal(QPoint)  # global position
     delete_pages_requested = Signal()
@@ -297,9 +498,15 @@ class SidePanel(QDockWidget):
         )
         self.thumbs.itemClicked.connect(lambda item: self.page_requested.emit(item.data(PAGE_ROLE)))
 
-        self.bookmarks = QTreeWidget()
-        self.bookmarks.setHeaderHidden(True)
+        self.bookmarks = BookmarkTree()
         self.bookmarks.itemClicked.connect(self._on_bookmark)
+        self.bookmarks.outline_edited.connect(self.bookmarks_edited)
+        self.bookmarks.rename_requested.connect(self.bookmark_rename_requested)
+        self.bookmarks.customContextMenuRequested.connect(
+            lambda pos: self.bookmarks_context_requested.emit(
+                self.bookmarks.viewport().mapToGlobal(pos)
+            )
+        )
 
         self.comments = QTreeWidget()
         self.comments.setHeaderLabels(["Page", "Type", "Comment"])
@@ -414,22 +621,16 @@ class SidePanel(QDockWidget):
             outline = tab.session.document.outline()
         except EngineError:
             outline = []
-        parents: list[QTreeWidgetItem] = []
-        for entry in outline:
-            item = QTreeWidgetItem([entry.title])
-            item.setData(0, PAGE_ROLE, entry.page)
-            del parents[entry.level - 1 :]
-            if parents:
-                parents[-1].addChild(item)
-            else:
-                self.bookmarks.addTopLevelItem(item)
-            parents.append(item)
-        self.bookmarks.expandToDepth(0)
+        self.bookmarks.fill(outline)
 
     def _on_bookmark(self, item: QTreeWidgetItem) -> None:
         page = item.data(0, PAGE_ROLE)
+        top = item.data(0, TOP_ROLE)
         if isinstance(page, int) and page >= 0:
-            self.page_requested.emit(page)
+            if top is None:
+                self.page_requested.emit(page)
+            else:
+                self.position_requested.emit(page, float(top))
 
     def _on_thumbnail(self, doc_id: int, index: int, _scale: float, page: RenderedPage) -> None:
         if self._tab is None or doc_id != id(self._tab):

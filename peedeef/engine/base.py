@@ -78,11 +78,16 @@ class Word:
 
 @dataclass(frozen=True, slots=True)
 class OutlineItem:
-    """One bookmark. ``page`` is 0-based, or -1 if it points nowhere in this file."""
+    """One bookmark. ``page`` is 0-based, or -1 if it points nowhere in this file.
+
+    ``top`` is the spot on the page it opens at, in points from the top of
+    the page as displayed, or ``None`` for the top of the page.
+    """
 
     level: int
     title: str
     page: int
+    top: float | None = None
 
 
 Color = tuple[float, float, float]  # RGB, each 0.0 to 1.0
@@ -290,6 +295,13 @@ class PdfDocument(Protocol):
 
     def extract_pages(self, indices: list[int]) -> bytes:
         """Return a new PDF holding copies of ``indices`` with their bookmarks and comments."""
+        ...
+
+    def set_outline(self, items: list[OutlineItem]) -> None:
+        """Replace the bookmark tree (one undo step).
+
+        Levels start at 1, each at most one deeper than the one before.
+        """
         ...
 
     @property

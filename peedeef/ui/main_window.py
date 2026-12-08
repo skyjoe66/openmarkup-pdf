@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTabWidget,
     QToolBar,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -129,6 +130,7 @@ class MainWindow(QMainWindow):
         )
         self.show_report: Callable[[VerificationReport], None] = self._dialog_report
         self.confirm: Callable[[str], bool] = self._dialog_confirm
+        self.ask_title: Callable[[str, str], str | None] = self._dialog_title
         self.show_error: Callable[[str], None] = self._dialog_error
         self.choose_files: Callable[[str], list[Path]] = self._dialog_open_files
         self.ask_combine: Callable[[list[Path]], list[Path] | None] = self._dialog_combine
@@ -179,6 +181,10 @@ class MainWindow(QMainWindow):
         self.side_panel.annotation_clicked.connect(self._reveal_annotation)
         self.side_panel.annotation_activated.connect(self.edit_annotation_text)
         self.side_panel.pages_dropped.connect(self.move_pages)
+        self.side_panel.position_requested.connect(self.go_to_position)
+        self.side_panel.bookmarks_edited.connect(self._save_outline)
+        self.side_panel.bookmark_rename_requested.connect(self.rename_bookmark)
+        self.side_panel.bookmarks_context_requested.connect(self._show_bookmarks_menu)
         self.side_panel.pages_context_requested.connect(self._show_pages_menu)
         self.side_panel.delete_pages_requested.connect(self.delete_pages)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_panel)
@@ -256,6 +262,7 @@ class MainWindow(QMainWindow):
         self.act_move_pages = self._action("&Move Pages...", None, self.move_pages_dialog)
         self.act_extract = self._action("&Extract Pages...", "Ctrl+Shift+E", self.extract_pages)
         self.act_split = self._action("S&plit Document...", None, self.split_document)
+        self.act_add_bookmark = self._action("Add &Bookmark...", "Ctrl+B", self.add_bookmark)
         self.act_save = self._action("&Save", QKeySequence(std.Save), lambda: self.save())
         self.act_save_as = self._action("Save &As...", "Ctrl+Shift+S", lambda: self.save_as())
         self.act_undo = self._action("&Undo", QKeySequence(std.Undo), self.undo)
@@ -451,6 +458,8 @@ class MainWindow(QMainWindow):
         menu.addActions([self.act_move_pages, self.act_extract, self.act_split])
         menu.addSeparator()
         menu.addAction(self.act_delete_pages)
+        menu.addSeparator()
+        menu.addAction(self.act_add_bookmark)
 
     def _show_pages_menu(self, global_pos: QPoint) -> None:
         if self.current_tab is None:
@@ -1254,6 +1263,74 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Created {name}. Use Save to write it to a file.", 6000)
         return tab
 
+    # ----- bookmarks -------------------------------------------------------------------------
+
+    def go_to_position(self, page: int, top: float) -> None:
+        """Scroll the active tab so ``top`` points down ``page`` is at the top of the view."""
+        tab = self.current_tab
+        if tab is None:
+            return
+        tab.session.go_to(page)
+        tab.page_view.scroll_to_point(tab.session.current_page, top)
+        self._update_controls()
+
+    def add_bookmark(self) -> bool:
+        """Bookmark the spot at the top of the view, after asking for a name."""
+        tab = self.current_tab
+        if tab is None:
+            return False
+        page = tab.session.current_page
+        selected = tab.page_view.selected_text().strip()
+        short = 0 < len(selected) <= 80 and "\n" not in selected
+        initial = selected if short else f"Page {page + 1}"
+        title = self.ask_title("Add Bookmark", initial)
+        if title is None:
+            return False
+        self.side_panel.show()
+        self.side_panel.tab_widget.setCurrentWidget(self.side_panel.bookmarks)
+        self.side_panel.bookmarks.add(title, page, tab.page_view.view_top(page))
+        return True
+
+    def rename_bookmark(self, item: object = None) -> None:
+        """Ask for a new name for a bookmark (default: the selected one)."""
+        tree = self.side_panel.bookmarks
+        target = item if isinstance(item, QTreeWidgetItem) else tree.currentItem()
+        if target is None:
+            return
+        title = self.ask_title("Rename Bookmark", target.text(0))
+        if title is not None:
+            tree.rename(target, title)
+
+    def _save_outline(self, items: list[OutlineItem]) -> None:
+        tab = self.current_tab
+        if tab is None:
+            return
+        try:
+            tab.session.editor.set_outline(items)
+        except EngineError as exc:
+            self.show_error(str(exc))
+            self.side_panel.set_document(tab)  # show what the document really has
+            return
+        self._refresh_titles()
+        self._update_controls()
+
+    def _show_bookmarks_menu(self, global_pos: QPoint) -> None:
+        if self.current_tab is None:
+            return
+        tree = self.side_panel.bookmarks
+        item = tree.currentItem()
+        menu = QMenu(self)
+        menu.addAction(self.act_add_bookmark)
+        if item is not None:
+            menu.addAction("Rename...", lambda: self.rename_bookmark(item))
+            menu.addAction("Delete", lambda: tree.remove(item))
+            menu.addSeparator()
+            menu.addAction("Move Up\tAlt+Up", lambda: tree.shift(item, -1))
+            menu.addAction("Move Down\tAlt+Down", lambda: tree.shift(item, 1))
+            menu.addAction("Nest Under Bookmark Above\tAlt+Right", lambda: tree.indent(item))
+            menu.addAction("Move Out a Level\tAlt+Left", lambda: tree.outdent(item))
+        menu.exec(global_pos)
+
     def _remember_dir(self, path: Path) -> None:
         self._settings.setValue("last_dir", str(path.resolve().parent))
 
@@ -1446,6 +1523,10 @@ class MainWindow(QMainWindow):
     def _dialog_error(self, text: str) -> None:
         QMessageBox.warning(self, APP_NAME, text)
 
+    def _dialog_title(self, title: str, initial: str) -> str | None:
+        text, ok = QInputDialog.getText(self, title, "Bookmark name:", text=initial)
+        return text.strip() if ok and text.strip() else None
+
     def _dialog_confirm(self, text: str) -> bool:
         answer = QMessageBox.question(self, APP_NAME, text)
         return answer == QMessageBox.StandardButton.Yes
@@ -1534,6 +1615,7 @@ class MainWindow(QMainWindow):
             self.act_move_pages,
             self.act_extract,
             self.act_split,
+            self.act_add_bookmark,
         ):
             act.setEnabled(has_doc)
         self.act_undo.setEnabled(tab is not None and tab.session.editor.can_undo)

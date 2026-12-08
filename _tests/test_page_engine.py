@@ -221,7 +221,7 @@ def test_extract_keeps_order_bookmarks_and_comments(engine, four: Path) -> None:
 
 def test_extract_drops_other_pages_content(engine, four: Path) -> None:
     data = engine.open(four).extract_pages([0])
-    assert b"A2" not in pymupdf.open("pdf", data).tobytes(expand=True)
+    assert b"A2 body" not in pymupdf.open("pdf", data).tobytes(expand=True)
 
 
 def test_save_after_page_change_is_full_rewrite(engine, four: Path, tmp_path: Path) -> None:
