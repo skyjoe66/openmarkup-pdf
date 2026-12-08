@@ -265,18 +265,65 @@ def test_dialogs_build_and_validate(qtbot, tmp_path) -> None:
     assert [p.name for p in combine.paths()] == ["b.png", "a.pdf"]
 
 
-def test_press_and_drag_on_thumbnail_starts_page_drag(window_factory, qtbot, tmp_path) -> None:
+def _drag(thumbs, start: QPoint, points: list[QPoint]) -> None:
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    def send(kind, pos: QPoint, buttons) -> None:
+        local = QPointF(pos)
+        glob = QPointF(thumbs.viewport().mapToGlobal(pos))
+        button = (
+            Qt.MouseButton.LeftButton
+            if kind != QMouseEvent.Type.MouseMove
+            else Qt.MouseButton.NoButton
+        )
+        event = QMouseEvent(kind, local, glob, button, buttons, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(thumbs.viewport(), event)
+
+    held = Qt.MouseButton.LeftButton
+    send(QMouseEvent.Type.MouseButtonPress, start, held)
+    for point in points:
+        send(QMouseEvent.Type.MouseMove, point, held)
+    send(QMouseEvent.Type.MouseButtonRelease, points[-1], Qt.MouseButton.NoButton)
+
+
+def test_mouse_drag_moves_page_in_document(window_factory, qtbot, tmp_path) -> None:
+    w = window_factory()
+    w.open_path(make(tmp_path / "a.pdf", "A", 4), interactive=False)
+    thumbs = w.side_panel.thumbs
+    assert thumbs.columns() == 1
+    source = thumbs.visualItemRect(thumbs.item(0)).center()
+    target = thumbs.visualItemRect(thumbs.item(2))
+    below_third = QPoint(target.center().x(), target.bottom() - 5)
+    _drag(thumbs, source, [source + QPoint(0, 10), below_third])
+    assert labels(w) == ["A2", "A3", "A1", "A4"]
+    assert w.side_panel.selected_pages() == [2]
+    assert not thumbs.dragging
+
+    # Several columns: drag page 4 onto the left half of page 1.
+    w.resizeDocks([w.side_panel], [520], Qt.Orientation.Horizontal)
+    qtbot.wait(50)
+    assert thumbs.columns() > 1
+    source = thumbs.visualItemRect(thumbs.item(3)).center()
+    first = thumbs.visualItemRect(thumbs.item(0))
+    _drag(thumbs, source, [source + QPoint(10, 0), QPoint(first.left() + 5, first.center().y())])
+    assert labels(w) == ["A4", "A2", "A3", "A1"]
+    w.act_undo.trigger()
+    assert labels(w) == ["A2", "A3", "A1", "A4"]
+
+
+def test_escape_cancels_thumbnail_drag(window_factory, tmp_path) -> None:
     from PySide6.QtTest import QTest
 
     w = window_factory()
     w.open_path(make(tmp_path / "a.pdf", "A", 3), interactive=False)
     thumbs = w.side_panel.thumbs
-    started: list[list[int]] = []
-    thumbs._start_drag = lambda _item: started.append(thumbs.selected_pages())
-    rect = thumbs.visualItemRect(thumbs.item(1))
-    QTest.mouseClick(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
-    assert thumbs.selected_pages() == [1]
-    QTest.mousePress(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
-    QTest.mouseMove(thumbs.viewport(), rect.center() + QPoint(0, 40))
-    QTest.mouseRelease(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
-    assert started == [[1]]
+    start = thumbs.visualItemRect(thumbs.item(0)).center()
+    QTest.mousePress(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(thumbs.viewport(), start + QPoint(0, 30))
+    assert thumbs.dragging
+    QTest.keyClick(thumbs, Qt.Key.Key_Escape)
+    assert not thumbs.dragging
+    QTest.mouseRelease(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=start + QPoint(0, 300))
+    assert labels(w) == ["A1", "A2", "A3"]

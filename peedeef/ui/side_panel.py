@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
-    QDrag,
-    QDragEnterEvent,
-    QDragMoveEvent,
-    QDropEvent,
     QIcon,
     QImage,
     QKeyEvent,
@@ -49,7 +45,8 @@ QListWidget::item:selected { background: rgba(0, 120, 215, 110); border: 2px sol
                              color: white; }
 """
 PAGE_ROLE = Qt.ItemDataRole.UserRole
-PAGES_MIME = "application/x-peedeef-pages"
+AUTO_SCROLL_EDGE_PX = 30
+AUTO_SCROLL_STEP_PX = 24
 DROP_LINE = QColor(0, 120, 215)
 
 
@@ -90,10 +87,13 @@ class ThumbnailList(QListWidget):
         """Set up selection and drag handling."""
         super().__init__(parent)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.setAcceptDrops(True)
-        self.viewport().setAcceptDrops(True)
         self._press: QPoint | None = None
         self._drop_row: int | None = None
+        self._drag_pages: list[int] | None = None
+        self._last_pos = QPoint()
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setInterval(40)
+        self._scroll_timer.timeout.connect(self._auto_scroll)
         self.setViewMode(QListView.ViewMode.IconMode)
         # Left to right with wrapping: one column when the panel is narrow,
         # more columns as it gets wider.
@@ -129,6 +129,11 @@ class ThumbnailList(QListWidget):
             return row if pos.x() < rect.center().x() else row + 1
         return row if pos.y() < rect.center().y() else row + 1
 
+    @property
+    def dragging(self) -> bool:
+        """True while thumbnails are being dragged."""
+        return self._drag_pages is not None
+
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
         """Remember where a possible drag starts."""
         if event.button() == Qt.MouseButton.LeftButton:
@@ -136,81 +141,80 @@ class ThumbnailList(QListWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
-        """Start dragging the selected pages once the mouse moves far enough."""
+        """Drag the selected pages once the mouse moves far enough with the button held.
+
+        The drag is tracked with plain mouse events inside this list (no
+        system drag and drop), so it behaves the same on every platform.
+        """
+        pos = event.position().toPoint()
+        if self._drag_pages is not None:
+            self._last_pos = pos
+            self._update_drag(pos)
+            event.accept()
+            return
         if (
             self._press is not None
             and event.buttons() & Qt.MouseButton.LeftButton
-            and (event.position().toPoint() - self._press).manhattanLength()
-            >= QApplication.startDragDistance()
+            and (pos - self._press).manhattanLength() >= QApplication.startDragDistance()
         ):
             item = self.itemAt(self._press)
             self._press = None
             if item is not None:
                 if not item.isSelected():
                     self.setCurrentItem(item)
-                self._start_drag(item)
-            return
+                self._drag_pages = self.selected_pages()
+                self.viewport().setCursor(Qt.CursorShape.DragMoveCursor)
+                self._scroll_timer.start()
+                self._last_pos = pos
+                self._update_drag(pos)
+                event.accept()
+                return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
-        """End a click that did not become a drag."""
+        """Drop dragged pages, or finish an ordinary click."""
         self._press = None
+        if self._drag_pages is not None and event.button() == Qt.MouseButton.LeftButton:
+            pages = self._drag_pages
+            target = self.drop_row(event.position().toPoint())
+            self._end_drag()
+            event.accept()
+            self.pages_dropped.emit(pages, target)
+            return
         super().mouseReleaseEvent(event)
 
-    def _start_drag(self, item: QListWidgetItem) -> None:
-        pages = self.selected_pages()
-        if not pages:
-            return
-        mime = QMimeData()
-        mime.setData(PAGES_MIME, ",".join(map(str, pages)).encode("ascii"))
-        drag = QDrag(self)
-        drag.setMimeData(mime)
-        icon = item.icon()
-        if not icon.isNull():
-            drag.setPixmap(icon.pixmap(self.iconSize() / 2))
-        drag.exec(Qt.DropAction.MoveAction)
-        self._drop_row = None
+    def _update_drag(self, pos: QPoint) -> None:
+        self._drop_row = self.drop_row(pos)
         self.viewport().update()
 
-    def _accepts(self, event: QDragEnterEvent | QDragMoveEvent | QDropEvent) -> bool:
-        return event.source() is self and event.mimeData().hasFormat(PAGES_MIME)
+    def _end_drag(self) -> None:
+        self._drag_pages = None
+        self._drop_row = None
+        self._scroll_timer.stop()
+        self.viewport().unsetCursor()
+        self.viewport().update()
 
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802 (Qt name)
-        """Accept only pages dragged from this list."""
-        if self._accepts(event):
-            event.acceptProposedAction()
+    def _auto_scroll(self) -> None:
+        """Scroll while a drag is held near the top or bottom edge."""
+        if self._drag_pages is None:
+            self._scroll_timer.stop()
+            return
+        y, height = self._last_pos.y(), self.viewport().height()
+        bar = self.verticalScrollBar()
+        if y < AUTO_SCROLL_EDGE_PX:
+            bar.setValue(bar.value() - AUTO_SCROLL_STEP_PX)
+        elif y > height - AUTO_SCROLL_EDGE_PX:
+            bar.setValue(bar.value() + AUTO_SCROLL_STEP_PX)
         else:
-            event.ignore()
-
-    def dragMoveEvent(self, event: QDragMoveEvent) -> None:  # noqa: N802 (Qt name)
-        """Show where the pages would land."""
-        if not self._accepts(event):
-            event.ignore()
             return
-        self._drop_row = self.drop_row(event.position().toPoint())
-        event.acceptProposedAction()
-        self.viewport().update()
-
-    def dragLeaveEvent(self, event: object) -> None:  # noqa: N802 (Qt name)
-        """Hide the drop line."""
-        self._drop_row = None
-        self.viewport().update()
-
-    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 (Qt name)
-        """Report the move; the window changes the document."""
-        self._drop_row = None
-        self.viewport().update()
-        if not self._accepts(event):
-            event.ignore()
-            return
-        raw = bytes(event.mimeData().data(PAGES_MIME).data()).decode("ascii")
-        pages = [int(p) for p in raw.split(",") if p]
-        event.setDropAction(Qt.DropAction.MoveAction)
-        event.accept()
-        self.pages_dropped.emit(pages, self.drop_row(event.position().toPoint()))
+        self._update_drag(self._last_pos)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt name)
         """Delete key removes the selected pages (the window asks first)."""
+        if event.key() == Qt.Key.Key_Escape and self._drag_pages is not None:
+            self._end_drag()
+            event.accept()
+            return
         if event.key() == Qt.Key.Key_Delete:
             self.delete_pressed.emit()
             event.accept()
