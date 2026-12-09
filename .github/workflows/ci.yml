@@ -51,6 +51,24 @@ jobs:
           Start-Sleep -Seconds 8
           if ($p.HasExited) { throw "PeeDeeF.exe exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id
+      - name: Smoke test single window (second launch hands its file to the first)
+        shell: pwsh
+        run: |
+          $exe = "_packaging\output\dist\PeeDeeF\PeeDeeF.exe"
+          python -c "import pymupdf; d = pymupdf.open(); d.new_page().insert_text((72, 72), 'hand-off'); d.save('handoff.pdf')"
+          $first = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 8
+          $second = Start-Process -FilePath $exe -ArgumentList "handoff.pdf" -PassThru
+          if (-not $second.WaitForExit(20000)) { Stop-Process -Id $second.Id; throw "Second launch did not exit" }
+          if ($second.ExitCode -ne 0) { throw "Second launch exited with code $($second.ExitCode)" }
+          Start-Sleep -Seconds 2
+          if ($first.HasExited) { throw "First copy exited" }
+          $log = Join-Path $env:LOCALAPPDATA "PeeDeeF\PeeDeeF\logs\peedeef.log"
+          Get-Content $log
+          if (-not (Select-String -Path $log -Pattern "Opening 1 file\(s\) sent by another launch" -Quiet)) {
+            throw "First copy did not receive the file"
+          }
+          Stop-Process -Id $first.Id
       - uses: actions/upload-artifact@v4
         with:
           name: PeeDeeF-installer

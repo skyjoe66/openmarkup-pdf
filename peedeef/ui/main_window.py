@@ -7,12 +7,13 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSettings, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QPoint, QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QCloseEvent,
     QColor,
+    QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
     QIcon,
@@ -42,14 +43,16 @@ from PySide6.QtWidgets import (
 )
 
 from peedeef import APP_NAME, __version__
+from peedeef.core.crashlog import get_logger
 from peedeef.core.editing import DEFAULT_FONT_SIZE, DEFAULT_LINE_WIDTH, PALETTE
 from peedeef.core.geometry import image_box
 from peedeef.core.layout import MARGIN_PX
 from peedeef.core.pages import SplitPart, format_page_ranges, safe_file_stem
+from peedeef.core.preferences import Preferences, open_zoom_level
 from peedeef.core.recovery import RecoveryStore
 from peedeef.core.redaction import VerificationReport, find_all, verify
 from peedeef.core.search import SearchResults
-from peedeef.core.session import DocumentSession
+from peedeef.core.session import MAX_ZOOM, MIN_ZOOM, DocumentSession
 from peedeef.engine.base import (
     Annotation,
     AnnotKind,
@@ -79,13 +82,15 @@ from peedeef.ui.page_dialogs import (
 from peedeef.ui.page_view import PageView, Tool
 from peedeef.ui.printing import PrintDialog, PrintSettings, make_printer, print_pages
 from peedeef.ui.redaction_dialogs import ApplyDialog, FindMarkDialog, ReportDialog
+from peedeef.ui.settings_dialog import SettingsDialog
 from peedeef.ui.side_panel import SidePanel
 
-# On open, zoom to fit the page width, but no larger than this.
-DEFAULT_MAX_OPEN_ZOOM = 1.5
 MAX_RECENT_FILES = 10
 EMPTY_MESSAGE = "Open a PDF with File > Open, or drag one here."
-AUTOSAVE_INTERVAL_MS = 60_000
+MS_PER_MINUTE = 60_000
+# While a modal dialog is open, files sent from another launch wait this long between checks.
+DEFER_OPEN_MS = 400
+ICON_PATH = Path(__file__).resolve().parent.parent / "resources" / "peedeef.png"
 
 PICTURE_FILTER = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff)"
 TOOL_HINTS = {
@@ -154,7 +159,11 @@ class MainWindow(QMainWindow):
         self._engine = engine
         self._settings = settings if settings is not None else QSettings(APP_NAME, APP_NAME)
         self._recovery = recovery if recovery is not None else default_recovery_store()
-        self.author = str(self._settings.value("author", "") or getpass.getuser())
+        self.prefs = Preferences.load(self._settings, getpass.getuser())
+        self.author = self.prefs.author
+        self.log_folder: Path | None = None  # set by the app once the crash log is running
+        self._error_showing = False
+        self._pending_open: list[str] = []
         self._color: Color | None = None  # None means each type's default colour
 
         # Dialog hooks. Tests replace these so no modal dialog blocks them.
@@ -188,6 +197,8 @@ class MainWindow(QMainWindow):
         self._image: tuple[bytes, int, int] | None = None  # picture being placed, with size
 
         self.setWindowTitle(APP_NAME)
+        if ICON_PATH.exists():
+            self.setWindowIcon(QIcon(str(ICON_PATH)))
         self.resize(1200, 900)
         self.setAcceptDrops(True)
 
@@ -245,9 +256,10 @@ class MainWindow(QMainWindow):
         self._update_controls()
 
         self._autosave_timer = QTimer(self)
-        self._autosave_timer.setInterval(AUTOSAVE_INTERVAL_MS)
         self._autosave_timer.timeout.connect(self.autosave)
-        self._autosave_timer.start()
+        self._apply_autosave_interval()
+        if self.prefs.restore_window:
+            self._restore_geometry()
 
     # ----- active tab -----------------------------------------------------------
 
@@ -385,9 +397,7 @@ class MainWindow(QMainWindow):
             "Highlight &Form Fields", None, self._toggle_field_highlight
         )
         self.act_highlight_fields.setCheckable(True)
-        self.act_highlight_fields.setChecked(
-            str(self._settings.value("highlight_fields", "true")).lower() != "false"
-        )
+        self.act_highlight_fields.setChecked(self.prefs.highlight_fields)
         self.width_spin = QDoubleSpinBox(self)
         self.width_spin.setRange(0.5, 20)
         self.width_spin.setSingleStep(0.5)
@@ -429,6 +439,13 @@ class MainWindow(QMainWindow):
         self.act_panel.setText("&Navigation Panel")
         self.act_panel.setShortcut(QKeySequence("F4"))
         self.act_about = self._action("&About PeeDeeF", None, self.show_about)
+        self.act_settings = self._action(
+            "Se&ttings...", QKeySequence(std.Preferences) or "Ctrl+,", self.show_settings
+        )
+        if self.act_settings.shortcut().isEmpty():
+            self.act_settings.setShortcut(QKeySequence("Ctrl+,"))
+        self.act_log_folder = self._action("Open &Log Folder", None, self.open_log_folder)
+        self.act_fit_page = self._action("Fit &Page", "Ctrl+1", self.fit_page)
 
     def _build_menus(self) -> None:
         bar = self.menuBar()
@@ -440,6 +457,8 @@ class MainWindow(QMainWindow):
         file_menu.addActions([self.act_save, self.act_save_as])
         file_menu.addSeparator()
         file_menu.addAction(self.act_print)
+        file_menu.addSeparator()
+        file_menu.addAction(self.act_settings)
         file_menu.addSeparator()
         file_menu.addAction(self.act_close)
         file_menu.addAction(self.act_exit)
@@ -453,7 +472,13 @@ class MainWindow(QMainWindow):
 
         view_menu = bar.addMenu("&View")
         view_menu.addActions(
-            [self.act_zoom_in, self.act_zoom_out, self.act_zoom_100, self.act_fit_width]
+            [
+                self.act_zoom_in,
+                self.act_zoom_out,
+                self.act_zoom_100,
+                self.act_fit_width,
+                self.act_fit_page,
+            ]
         )
         view_menu.addSeparator()
         view_menu.addAction(self.act_highlight_fields)
@@ -496,6 +521,8 @@ class MainWindow(QMainWindow):
         go_menu.addActions([self.act_next_tab, self.act_prev_tab])
 
         help_menu = bar.addMenu("&Help")
+        help_menu.addAction(self.act_log_folder)
+        help_menu.addSeparator()
         help_menu.addAction(self.act_about)
 
     def _build_toolbar(self) -> None:
@@ -675,7 +702,15 @@ class MainWindow(QMainWindow):
         self.tabs.setTabToolTip(index, tooltip)
         self._stack.setCurrentWidget(self.tabs)
         self.tabs.setCurrentIndex(index)
-        session.set_zoom(min(self._fit_width_zoom(), DEFAULT_MAX_OPEN_ZOOM))
+        session.set_zoom(
+            open_zoom_level(
+                self.prefs.open_zoom,
+                self._fit_width_zoom(),
+                self._fit_page_zoom(),
+                MIN_ZOOM,
+                MAX_ZOOM,
+            )
+        )
         tab.show_document()
         self._on_tab_changed(index)
         if view.has_form:
@@ -741,6 +776,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self._autosave_timer.stop()
+        self._settings.setValue("window_geometry", self.saveGeometry())
         self.side_panel.shutdown()
         super().closeEvent(event)
 
@@ -850,6 +886,21 @@ class MainWindow(QMainWindow):
         width = view.viewport().width() or self.tabs.width()
         margin = 2 * MARGIN_PX + view.verticalScrollBar().sizeHint().width()
         return tab.session.fit_width_zoom(width - margin)
+
+    def _fit_page_zoom(self) -> float:
+        tab = self.current_tab
+        if tab is None:
+            return 1.0
+        view = tab.page_view
+        width = view.viewport().width() or self.tabs.width()
+        height = view.viewport().height() or self.tabs.height()
+        margin = 2 * MARGIN_PX
+        return tab.session.fit_page_zoom(width - margin, height - margin)
+
+    def fit_page(self) -> None:
+        """Zoom so the whole current page is visible."""
+        if self.current_tab is not None:
+            self.set_zoom(self._fit_page_zoom())
 
     def fit_width(self) -> None:
         """Zoom so the current page fills the view width."""
@@ -1022,6 +1073,7 @@ class MainWindow(QMainWindow):
 
     def _toggle_field_highlight(self) -> None:
         on = self.act_highlight_fields.isChecked()
+        self.prefs.highlight_fields = on
         self._settings.setValue("highlight_fields", "true" if on else "false")
         for tab in self._tabs():
             tab.page_view.highlight_fields = on
@@ -1954,6 +2006,7 @@ class MainWindow(QMainWindow):
             self.act_zoom_out,
             self.act_zoom_100,
             self.act_fit_width,
+            self.act_fit_page,
             self.act_select_all,
             self.act_find,
             self.act_find_next,
@@ -2037,6 +2090,121 @@ class MainWindow(QMainWindow):
             opened = self.create_from_files(pictures, ask=False) or opened
         if opened:
             event.acceptProposedAction()
+
+    # ----- files from other launches -----------------------------------------------------
+
+    def open_files(self, paths: list[str]) -> int:
+        """Open files sent by a later launch (a PDF double-clicked in Explorer).
+
+        PDFs open in tabs; pictures become one new PDF. The window then comes
+        to the front. If a dialog is open, the files wait until it closes, so
+        a new tab never appears behind a half-finished Save or Print.
+        Return how many documents opened (0 when deferred).
+        """
+        self._pending_open.extend(paths)
+        if QApplication.activeModalWidget() is not None:
+            QTimer.singleShot(DEFER_OPEN_MS, lambda: self.open_files([]))
+            self.bring_to_front()
+            return 0
+        pending, self._pending_open = self._pending_open, []
+        get_logger().info("Opening %d file(s) sent by another launch", len(pending))
+        opened = 0
+        pictures: list[Path] = []
+        for entry in pending:
+            path = Path(entry)
+            if is_image_file(path):
+                pictures.append(path)
+            elif self.open_path(path):
+                opened += 1
+        if pictures and self.create_from_files(pictures, ask=False):
+            opened += 1
+        self.bring_to_front()
+        return opened
+
+    def bring_to_front(self) -> None:
+        """Restore the window if minimized and make it the active window."""
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    # ----- settings, window state and errors ----------------------------------------------
+
+    def _apply_autosave_interval(self) -> None:
+        minutes = self.prefs.autosave_minutes
+        if minutes > 0:
+            self._autosave_timer.start(minutes * MS_PER_MINUTE)
+        else:
+            self._autosave_timer.stop()
+
+    def _restore_geometry(self) -> None:
+        geometry = self._settings.value("window_geometry")
+        if geometry:
+            self.restoreGeometry(geometry)
+
+    def apply_preferences(self, prefs: Preferences) -> None:
+        """Store ``prefs`` and apply them to the window and open documents."""
+        if not prefs.author:
+            prefs.author = getpass.getuser()
+        prefs.save(self._settings)
+        self.prefs = prefs
+        self.author = prefs.author
+        for tab in self._tabs():
+            tab.session.editor.author = prefs.author
+        self._apply_autosave_interval()
+        if self.act_highlight_fields.isChecked() != prefs.highlight_fields:
+            self.act_highlight_fields.setChecked(prefs.highlight_fields)
+            self._toggle_field_highlight()
+
+    def show_settings(self) -> None:
+        """Show the Settings dialog and apply the result."""
+        dialog = SettingsDialog(self.prefs, self.open_log_folder, self)
+        if dialog.exec() == SettingsDialog.DialogCode.Accepted:
+            self.apply_preferences(dialog.preferences())
+            self.statusBar().showMessage("Settings saved.", 4000)
+
+    def open_log_folder(self) -> None:
+        """Show the folder with PeeDeeF's error log in Explorer."""
+        if self.log_folder is None:
+            self.show_error("The error log is not running.")
+            return
+        self.log_folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.log_folder)))
+
+    def report_error(self, summary: str) -> None:
+        """Tell the user an unexpected error happened. It is already in the log.
+
+        Only one message shows at a time, so a repeating error cannot stack
+        dialogs; later ones go to the status bar.
+        """
+        self.statusBar().showMessage(f"Unexpected error: {summary}", 10000)
+        if self._error_showing:
+            return
+        self._error_showing = True
+        try:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle(APP_NAME)
+            box.setText("Something went wrong, but PeeDeeF is still running.")
+            box.setInformativeText(
+                "Save your work with Save As to be safe. The details are in the "
+                f"error log on this PC.\n\n{summary}"
+            )
+            log_button = box.addButton("Open Log Folder", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Ok)
+            box.exec()
+            if box.clickedButton() is log_button:
+                self.open_log_folder()
+        finally:
+            self._error_showing = False
+
+    def report_native_crash(self) -> None:
+        """Tell the user the previous run ended in a crash that the log recorded."""
+        self.statusBar().showMessage(
+            "PeeDeeF closed unexpectedly last time. Details are in Help > Open Log Folder.",
+            15000,
+        )
 
     # ----- help -------------------------------------------------------------------------------
 
