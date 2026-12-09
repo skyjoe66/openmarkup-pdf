@@ -74,6 +74,22 @@ a = Analysis(
     excludes=EXCLUDES,
     noarchive=False,
 )
+# Keep out files PyInstaller can pick up from whatever else is on the build
+# machine's PATH (on GitHub runners: MySQL's OpenSSL, Java's runtime DLLs):
+# - Qt's TLS backends. PeeDeeF makes no network connections; QtNetwork is only
+#   used for the local single-window socket. The OpenSSL backend would drag in
+#   libssl/libcrypto from wherever they are found.
+# - Windows API-set and Universal C Runtime DLLs, which are part of Windows 10/11.
+def _keep(entry):
+    dest = entry[0].replace("\\", "/").lower()
+    name = dest.rsplit("/", 1)[-1]
+    if "/plugins/tls/" in f"/{dest}":
+        return False
+    return not (name.startswith("api-ms-win-") or name == "ucrtbase.dll")
+
+
+a.binaries = [e for e in a.binaries if _keep(e)]
+
 # License texts and the generated component list go to _internal/peedeef/licenses.
 # The build stops here if a bundled package is missing from the notices.
 a.datas += notice_entries(a.pure + a.binaries + a.datas, Path(workpath))

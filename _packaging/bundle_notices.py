@@ -86,7 +86,7 @@ def problems(groups: dict[str, list[str]]) -> list[str]:
         if key.startswith("other:") and sys.platform != "win32":
             # Linux test builds pull in system libraries; only Windows builds ship.
             continue
-        issues.append(f"{key} ({len(files)} files, e.g. {files[0]})")
+        issues.append(f"{key} ({len(files)} files: {', '.join(sorted(files))})")
     return issues
 
 
