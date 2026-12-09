@@ -6,6 +6,7 @@ licensed under AGPL-3.0; PeeDeeF is built for personal use only.
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,14 +18,18 @@ import pymupdf
 
 from peedeef.engine.base import (
     LETTER,
+    OFF,
     Annotation,
     AnnotKind,
     ApplyOptions,
     Box,
     Color,
     EngineError,
+    FieldKind,
+    FormField,
     OutlineItem,
     PageSize,
+    Point,
     RedactionArea,
     RenderedPage,
     Word,
@@ -46,7 +51,41 @@ _ANNOT_KIND = {
     pymupdf.PDF_ANNOT_STRIKE_OUT: AnnotKind.STRIKEOUT,
     pymupdf.PDF_ANNOT_TEXT: AnnotKind.NOTE,
     pymupdf.PDF_ANNOT_REDACT: AnnotKind.REDACT,
+    pymupdf.PDF_ANNOT_FREE_TEXT: AnnotKind.TEXTBOX,
+    pymupdf.PDF_ANNOT_SQUARE: AnnotKind.RECTANGLE,
+    pymupdf.PDF_ANNOT_LINE: AnnotKind.LINE,
+    pymupdf.PDF_ANNOT_INK: AnnotKind.INK,
 }
+
+# Annotation types whose area can be set directly (others are rebuilt to move).
+_RECT_TYPES = frozenset(
+    {
+        pymupdf.PDF_ANNOT_TEXT,
+        pymupdf.PDF_ANNOT_FREE_TEXT,
+        pymupdf.PDF_ANNOT_SQUARE,
+        pymupdf.PDF_ANNOT_CIRCLE,
+        pymupdf.PDF_ANNOT_STAMP,
+    }
+)
+
+_FIELD_KIND = {
+    pymupdf.PDF_WIDGET_TYPE_TEXT: FieldKind.TEXT,
+    pymupdf.PDF_WIDGET_TYPE_CHECKBOX: FieldKind.CHECKBOX,
+    pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON: FieldKind.RADIO,
+    pymupdf.PDF_WIDGET_TYPE_COMBOBOX: FieldKind.COMBO,
+    pymupdf.PDF_WIDGET_TYPE_LISTBOX: FieldKind.LIST,
+    pymupdf.PDF_WIDGET_TYPE_BUTTON: FieldKind.BUTTON,
+    pymupdf.PDF_WIDGET_TYPE_SIGNATURE: FieldKind.SIGNATURE,
+}
+_TOGGLES = frozenset({FieldKind.CHECKBOX, FieldKind.RADIO})
+_FIELD_READ_ONLY = 1
+_FIELD_MULTILINE = 1 << 12
+_FIELD_COMB = 1 << 24
+
+# "/Helv 12 Tf" and "0 0 1 rg" in an annotation's default appearance string.
+_DA_FONT = re.compile(r"/\S+\s+([\d.]+)\s+Tf")
+_DA_RGB = re.compile(r"([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+rg")
+_DA_GRAY = re.compile(r"(?<![\d.])([\d.]+)\s+g\b")
 
 REDACT_FILL: tuple[float, float, float] = (0.0, 0.0, 0.0)
 REDACT_OUTLINE: tuple[float, float, float] = (0.85, 0.0, 0.0)
@@ -64,6 +103,43 @@ def _box(rect: pymupdf.Rect) -> Box:
     """Convert a (possibly un-normalised) PyMuPDF rect to a ``Box``."""
     r = pymupdf.Rect(rect).normalize()
     return Box(float(r.x0), float(r.y0), float(r.x1), float(r.y1))
+
+
+def _rgb(values: object) -> Color | None:
+    """First three numbers of a PyMuPDF colour list, or None if it has none."""
+    if isinstance(values, (list, tuple)) and len(values) >= 3:
+        return (float(values[0]), float(values[1]), float(values[2]))
+    return None
+
+
+def _text_style(da: str) -> tuple[float, Color]:
+    """Font size and text colour from a default appearance string."""
+    size = float(m.group(1)) if (m := _DA_FONT.search(da)) else 0.0
+    if m := _DA_RGB.search(da):
+        color: Color = (float(m.group(1)), float(m.group(2)), float(m.group(3)))
+    elif m := _DA_GRAY.search(da):
+        level = float(m.group(1))
+        color = (level, level, level)
+    else:
+        color = (0.0, 0.0, 0.0)
+    return size, color
+
+
+def _rotated_image(data: bytes, degrees: int) -> bytes:
+    """Return the picture turned clockwise by ``degrees`` (a multiple of 90), as PNG.
+
+    Picture annotations are drawn in unrotated page space, so on a turned
+    page the picture is turned the same way first and shows upright.
+    """
+    src = pymupdf.Pixmap(data)
+    width, height = (src.height, src.width) if degrees % 180 else (src.width, src.height)
+    scratch = pymupdf.open()
+    try:
+        page = scratch.new_page(width=width, height=height)
+        page.insert_image(page.rect, stream=data, rotate=degrees)
+        return bytes(page.get_pixmap(alpha=True).tobytes("png"))
+    finally:
+        scratch.close()
 
 
 def _textpage(page: pymupdf.Page, flags: int = 0) -> pymupdf.TextPage:
@@ -403,28 +479,50 @@ class MuPdfDocument:
             self._check_open()
             self._check_index(index)
             page = self._doc[index]
-            matrix = page.rotation_matrix
-            result = []
-            for annot in page.annots():
-                info = annot.info
-                stroke = annot.colors.get("stroke")
-                result.append(
-                    Annotation(
-                        id=int(annot.xref),
-                        page=index,
-                        kind=_ANNOT_KIND.get(annot.type[0], AnnotKind.OTHER),
-                        box=_box(annot.rect * matrix),
-                        color=(
-                            (float(stroke[0]), float(stroke[1]), float(stroke[2]))
-                            if stroke and len(stroke) >= 3
-                            else None
-                        ),
-                        contents=str(info.get("content", "")),
-                        author=str(info.get("title", "")),
-                        modified=str(info.get("modDate", "")),
-                    )
-                )
-            return result
+            return [self._annotation(page, annot) for annot in page.annots()]
+
+    def _annotation(self, page: pymupdf.Page, annot: pymupdf.Annot) -> Annotation:
+        """Describe one PyMuPDF annotation in engine-neutral terms."""
+        matrix = page.rotation_matrix
+        info = annot.info
+        type_code = annot.type[0]
+        kind = _ANNOT_KIND.get(type_code, AnnotKind.OTHER)
+        color = _rgb(annot.colors.get("stroke"))
+        font_size = 0.0
+        strokes: tuple[tuple[Point, ...], ...] = ()
+        if type_code == pymupdf.PDF_ANNOT_FREE_TEXT:
+            da = self._doc.xref_get_key(annot.xref, "DA")
+            font_size, color = _text_style(da[1] if da[0] == "string" else "")
+        elif type_code == pymupdf.PDF_ANNOT_STAMP and info.get("name") == "ImageStamp":
+            kind = AnnotKind.IMAGE
+        elif type_code == pymupdf.PDF_ANNOT_LINE:
+            if any(annot.line_ends or ()):
+                kind = AnnotKind.ARROW
+            strokes = (self._display_points(annot.vertices or [], matrix),)
+        elif type_code == pymupdf.PDF_ANNOT_INK:
+            strokes = tuple(self._display_points(s, matrix) for s in annot.vertices or [])
+        border = annot.border or {}
+        return Annotation(
+            id=int(annot.xref),
+            page=page.number,
+            kind=kind,
+            box=_box(annot.rect * matrix),
+            color=color,
+            contents=str(info.get("content", "")),
+            author=str(info.get("title", "")),
+            modified=str(info.get("modDate", "")),
+            font_size=font_size,
+            line_width=float(border.get("width", 0) or 0),
+            strokes=strokes,
+        )
+
+    @staticmethod
+    def _display_points(points: list[Any], matrix: pymupdf.Matrix) -> tuple[Point, ...]:
+        result = []
+        for pt in points:
+            q = pymupdf.Point(pt) * matrix
+            result.append((float(q.x), float(q.y)))
+        return tuple(result)
 
     def add_markup(
         self, index: int, kind: AnnotKind, boxes: list[Box], color: Color, author: str
@@ -470,11 +568,20 @@ class MuPdfDocument:
             self._check_index(index)
             page = self._doc[index]
             annot = self._find_annot(page, annot_id)
-            if color is not None:
-                annot.set_colors(stroke=color)
+            is_text = annot.type[0] == pymupdf.PDF_ANNOT_FREE_TEXT
+            if color is not None and not is_text:
+                annot.set_colors(stroke=color, fill=color if self._filled_end(annot) else None)
             if contents is not None:
                 annot.set_info(content=contents)
-            annot.update()
+            if is_text and color is not None:
+                annot.update(text_color=color)
+            else:
+                annot.update()
+
+    @staticmethod
+    def _filled_end(annot: pymupdf.Annot) -> bool:
+        """True for an arrow, whose solid head takes the line colour as fill."""
+        return annot.type[0] == pymupdf.PDF_ANNOT_LINE and any(annot.line_ends or ())
 
     def delete_annotation(self, index: int, annot_id: int) -> None:
         """Remove an annotation."""
@@ -482,6 +589,342 @@ class MuPdfDocument:
             self._check_index(index)
             page = self._doc[index]
             page.delete_annot(self._find_annot(page, annot_id))
+
+    # ----- added content ------------------------------------------------------------
+
+    @staticmethod
+    def _derotate(page: pymupdf.Page, point: Point) -> pymupdf.Point:
+        result: pymupdf.Point = pymupdf.Point(point) * page.derotation_matrix
+        return result
+
+    @staticmethod
+    def _finish(annot: pymupdf.Annot, author: str) -> int:
+        annot.set_info(title=author)
+        annot.update()
+        return int(annot.xref)
+
+    def add_text_box(
+        self, index: int, box: Box, text: str, font_size: float, color: Color, author: str
+    ) -> int:
+        """Add a free text annotation, upright on the page as displayed."""
+        if box.x1 - box.x0 < 2 or box.y1 - box.y0 < 2:
+            raise EngineError("The text box is too small")
+        if font_size <= 0:
+            raise EngineError("Text size must be positive")
+        with ENGINE_LOCK, self._edit("text box"):
+            self._check_index(index)
+            page = self._doc[index]
+            annot = page.add_freetext_annot(
+                self._page_rect(page, box),
+                text,
+                fontsize=font_size,
+                fontname="helv",
+                text_color=color,
+                rotate=page.rotation,
+            )
+            annot.set_info(title=author, content=text)
+            annot.update(fontsize=font_size, text_color=color)
+            return int(annot.xref)
+
+    def add_shape(
+        self,
+        index: int,
+        kind: AnnotKind,
+        start: Point,
+        end: Point,
+        color: Color,
+        width: float,
+        author: str,
+    ) -> int:
+        """Add a rectangle, line or arrow between two display points."""
+        if kind not in (AnnotKind.RECTANGLE, AnnotKind.LINE, AnnotKind.ARROW):
+            raise EngineError(f"{kind} is not a shape")
+        if abs(end[0] - start[0]) < 1 and abs(end[1] - start[1]) < 1:
+            raise EngineError("The shape is too small")
+        with ENGINE_LOCK, self._edit(kind.value):
+            self._check_index(index)
+            page = self._doc[index]
+            if kind == AnnotKind.RECTANGLE:
+                box = Box(
+                    min(start[0], end[0]),
+                    min(start[1], end[1]),
+                    max(start[0], end[0]),
+                    max(start[1], end[1]),
+                )
+                annot = page.add_rect_annot(self._page_rect(page, box))
+                annot.set_colors(stroke=color)
+            else:
+                annot = page.add_line_annot(self._derotate(page, start), self._derotate(page, end))
+                if kind == AnnotKind.ARROW:
+                    annot.set_line_ends(
+                        pymupdf.PDF_ANNOT_LE_NONE, pymupdf.PDF_ANNOT_LE_CLOSED_ARROW
+                    )
+                    annot.set_colors(stroke=color, fill=color)
+                else:
+                    annot.set_colors(stroke=color)
+            annot.set_border(width=width)
+            return self._finish(annot, author)
+
+    def add_ink(
+        self, index: int, strokes: list[list[Point]], color: Color, width: float, author: str
+    ) -> int:
+        """Add a freehand drawing from display-coordinate strokes."""
+        strokes = [s for s in strokes if len(s) >= 2]
+        if not strokes:
+            raise EngineError("Nothing was drawn")
+        with ENGINE_LOCK, self._edit("drawing"):
+            self._check_index(index)
+            page = self._doc[index]
+            annot = page.add_ink_annot(
+                [[tuple(self._derotate(page, pt)) for pt in stroke] for stroke in strokes]
+            )
+            annot.set_colors(stroke=color)
+            annot.set_border(width=width)
+            return self._finish(annot, author)
+
+    def add_image(self, index: int, box: Box, image: bytes, author: str) -> int:
+        """Add a picture stamp that fills ``box`` (keeping the picture's shape)."""
+        if box.x1 - box.x0 < 2 or box.y1 - box.y0 < 2:
+            raise EngineError("The picture area is too small")
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            rotation = int(self._doc[index].rotation)
+            try:
+                data = _rotated_image(image, rotation) if rotation else image
+                pymupdf.Pixmap(data)  # fails early on a file that is not a picture
+            except Exception as exc:
+                raise EngineError(f"Could not read the picture: {exc}") from exc
+            with self._edit("picture"):
+                page = self._doc[index]
+                annot = page.add_stamp_annot(self._page_rect(page, box), stamp=data)
+                annot.set_info(title=author, content="Picture")
+                return int(annot.xref)
+
+    def move_annotation(self, index: int, annot_id: int, dx: float, dy: float) -> int:
+        """Shift an annotation by display offset ``(dx, dy)``. Return its (new) id."""
+        with ENGINE_LOCK, self._edit("move"):
+            self._check_index(index)
+            page = self._doc[index]
+            annot = self._find_annot(page, annot_id)
+            if annot.type[0] in _RECT_TYPES:
+                box = _box(annot.rect * page.rotation_matrix)
+                moved = Box(box.x0 + dx, box.y0 + dy, box.x1 + dx, box.y1 + dy)
+                self._set_rect(page, annot, moved)
+                return int(annot.xref)
+            if annot.type[0] not in (pymupdf.PDF_ANNOT_LINE, pymupdf.PDF_ANNOT_INK):
+                raise EngineError("This kind of comment cannot be moved")
+            origin = self._derotate(page, (0.0, 0.0))
+            shift = self._derotate(page, (dx, dy)) - origin
+            return self._rebuild_shifted(page, annot, shift)
+
+    def _set_rect(self, page: pymupdf.Page, annot: pymupdf.Annot, box: Box) -> None:
+        wanted = self._page_rect(page, box)
+        rect = wanted
+        if annot.type[0] == pymupdf.PDF_ANNOT_SQUARE:
+            # The stored area includes half the border on each side; set_rect
+            # adds it again, so take it off first.
+            half = float((annot.border or {}).get("width", 0) or 0) / 2
+            rect = rect + (half, half, -half, -half)
+        annot.set_rect(rect)
+        annot.update()
+        # Sticky-note icons on a turned page keep a different corner fixed,
+        # so the area can land off by the icon size. Shift it back once.
+        got = annot.rect
+        dx, dy = wanted.x0 - got.x0, wanted.y0 - got.y0
+        if abs(dx) > 0.5 or abs(dy) > 0.5:
+            annot.set_rect(rect + (dx, dy, dx, dy))
+            annot.update()
+
+    def _rebuild_shifted(self, page: pymupdf.Page, old: pymupdf.Annot, shift: pymupdf.Point) -> int:
+        """Replace a line or drawing with a copy moved by ``shift`` (MuPDF cannot move them)."""
+        colors = old.colors
+        border = float((old.border or {}).get("width", 1) or 1)
+        info = old.info
+        opacity = old.opacity
+        if old.type[0] == pymupdf.PDF_ANNOT_LINE:
+            a, b = (pymupdf.Point(v) + shift for v in old.vertices)
+            ends = old.line_ends
+            new = page.add_line_annot(a, b)
+            if ends and any(ends):
+                new.set_line_ends(*ends)
+        else:
+            new = page.add_ink_annot(
+                [[tuple(pymupdf.Point(v) + shift) for v in stroke] for stroke in old.vertices]
+            )
+        new.set_colors(stroke=colors.get("stroke") or None, fill=colors.get("fill") or None)
+        new.set_border(width=border)
+        if opacity is not None and 0 <= opacity < 1:
+            new.set_opacity(opacity)
+        new.set_info(
+            title=info.get("title", ""),
+            content=info.get("content", ""),
+            subject=info.get("subject", ""),
+        )
+        new.update()
+        page.delete_annot(old)
+        return int(new.xref)
+
+    def resize_annotation(self, index: int, annot_id: int, box: Box) -> int:
+        """Set a new display area for a text box, rectangle or picture."""
+        if box.x1 - box.x0 < 2 or box.y1 - box.y0 < 2:
+            raise EngineError("That is too small")
+        with ENGINE_LOCK, self._edit("resize"):
+            self._check_index(index)
+            page = self._doc[index]
+            annot = self._find_annot(page, annot_id)
+            if annot.type[0] not in _RECT_TYPES:
+                raise EngineError("This kind of comment cannot be resized")
+            self._set_rect(page, annot, box)
+            return int(annot.xref)
+
+    # ----- forms ------------------------------------------------------------------
+
+    @property
+    def has_form(self) -> bool:
+        """True if the document has form fields."""
+        with ENGINE_LOCK:
+            self._check_open()
+            return bool(self._doc.is_form_pdf)
+
+    def form_fields(self, index: int) -> list[FormField]:
+        """Return the page's form field widgets, in tab order."""
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            page = self._doc[index]
+            return [self._field(page, w) for w in page.widgets()]
+
+    @staticmethod
+    def _field(page: pymupdf.Page, widget: pymupdf.Widget) -> FormField:
+        kind = _FIELD_KIND.get(widget.field_type, FieldKind.OTHER)
+        flags = int(widget.field_flags or 0)
+        on_value = ""
+        if kind in _TOGGLES:
+            state = widget.on_state()
+            on_value = state if isinstance(state, str) and state else "Yes"
+        raw = widget.field_value
+        if raw is True:
+            value = on_value
+        elif raw is False or raw is None:
+            value = OFF if kind in _TOGGLES else ""
+        else:
+            value = str(raw)
+        return FormField(
+            id=int(widget.xref),
+            page=page.number,
+            name=str(widget.field_name or ""),
+            kind=kind,
+            box=_box(widget.rect * page.rotation_matrix),
+            value=value,
+            on_value=on_value,
+            choices=tuple(
+                str(c[0] if isinstance(c, (list, tuple)) else c) for c in widget.choice_values or ()
+            ),
+            multiline=bool(flags & _FIELD_MULTILINE),
+            read_only=bool(flags & _FIELD_READ_ONLY),
+            max_len=int(widget.text_maxlen or 0),
+            comb=bool(flags & _FIELD_COMB),
+            font_size=float(widget.text_fontsize or 0),
+            label=str(widget.field_label or ""),
+        )
+
+    def _widgets_named(self, name: str) -> Iterator[tuple[pymupdf.Page, pymupdf.Widget]]:
+        for page in (self._doc[i] for i in range(self._doc.page_count)):
+            for widget in page.widgets():
+                if widget.field_name == name:
+                    yield page, widget
+
+    def _prepare_form_edit(self) -> None:
+        """Let other readers show the values filled in here.
+
+        Forms such as the IRS ones carry their fields twice: as standard PDF
+        fields and as XFA. Adobe Reader shows the XFA copy, which PeeDeeF
+        does not update, so filled values would look blank there; the XFA
+        copy is removed. So is a usage-rights signature (/Perms UR3), which
+        any change breaks and which makes Adobe Reader warn that the
+        document was changed. Caller must be inside an undoable edit.
+        """
+        mupdf = pymupdf.mupdf
+        # PyMuPDF's own key setters cannot delete a key inside an undo step,
+        # so this uses MuPDF's dictionary calls, which are journalled.
+        pdf = pymupdf._as_pdf_document(self._doc)
+        catalog = mupdf.pdf_load_object(pdf, self._doc.pdf_catalog())
+        form = mupdf.pdf_dict_gets(catalog, "AcroForm")
+        if (
+            form.m_internal
+            and mupdf.pdf_is_dict(form)
+            and mupdf.pdf_dict_gets(form, "XFA").m_internal
+        ):
+            mupdf.pdf_dict_dels(form, "XFA")
+        if mupdf.pdf_dict_gets(catalog, "NeedsRendering").m_internal:
+            mupdf.pdf_dict_dels(catalog, "NeedsRendering")
+        perms = mupdf.pdf_dict_gets(catalog, "Perms")
+        if perms.m_internal and not mupdf.pdf_dict_gets(perms, "DocMDP").m_internal:
+            mupdf.pdf_dict_dels(catalog, "Perms")
+
+    def _set_name_value(self, widget_xref: int, state: str) -> None:
+        """Store a button's value as a PDF name, on the field that holds it.
+
+        PyMuPDF writes a radio group's value as a text string; the PDF
+        standard (and Adobe Reader) expects a name such as ``/B``.
+        """
+        holder = widget_xref
+        kind, parent = self._doc.xref_get_key(widget_xref, "Parent")
+        # A widget with its own name is the field. Otherwise it is one button
+        # of a group and the value lives on the parent. (A named widget's
+        # parent is only a folder of fields; a value there would show up in
+        # every field inside it.)
+        if kind == "xref" and self._doc.xref_get_key(widget_xref, "T")[0] == "null":
+            holder = int(parent.split()[0])
+        encoded = "".join(
+            chr(b) if b < 128 and (chr(b).isalnum() or chr(b) in "-_.") else f"#{b:02X}"
+            for b in state.encode("utf-8")
+        )
+        self._doc.xref_set_key(holder, "V", f"/{encoded}")
+
+    def set_field(self, index: int, field_id: int, value: str) -> list[int]:
+        """Fill a field and every other widget of the same field (one undo step)."""
+        with ENGINE_LOCK, self._edit("fill field"):
+            self._check_index(index)
+            page = self._doc[index]
+            target = next((w for w in page.widgets() if w.xref == field_id), None)
+            if target is None:
+                raise EngineError(f"Form field {field_id} not found on page {index + 1}")
+            info = self._field(page, target)
+            if info.read_only:
+                raise EngineError("This field is read-only")
+            if info.kind in (FieldKind.BUTTON, FieldKind.SIGNATURE, FieldKind.OTHER):
+                raise EngineError(f"PeeDeeF cannot fill {info.kind.value} fields")
+            if info.kind == FieldKind.TEXT and info.max_len and len(value) > info.max_len:
+                value = value[: info.max_len]
+            self._prepare_form_edit()
+            changed: set[int] = set()
+            if info.kind in _TOGGLES:
+                ticking = value != OFF
+                # Clear the rest of the group first, then tick this one, so a
+                # shared parent value ends up on this button. Widgets with the
+                # same "on" value are copies of this button and follow it.
+                for other_page, widget in list(self._widgets_named(info.name)):
+                    if widget.xref == field_id:
+                        continue
+                    state = widget.on_state()
+                    copy = isinstance(state, str) and state == info.on_value
+                    if copy or ticking:
+                        widget.field_value = info.on_value if copy and ticking else OFF
+                        widget.update()
+                        changed.add(other_page.number)
+                target = next(w for w in page.widgets() if w.xref == field_id)
+                target.field_value = info.on_value if ticking else OFF
+                target.update()
+                self._set_name_value(field_id, info.on_value if ticking else OFF)
+            else:
+                for other_page, widget in list(self._widgets_named(info.name)):
+                    widget.field_value = value
+                    widget.update()
+                    changed.add(other_page.number)
+            changed.add(index)
+            return sorted(changed)
 
     # ----- redaction -------------------------------------------------------------
 

@@ -68,3 +68,88 @@ def sample_pdf(tmp_path: Path) -> Path:
 @pytest.fixture
 def locked_pdf(tmp_path: Path) -> Path:
     return make_pdf(tmp_path / "locked.pdf", pages=1, password="secret")
+
+
+def make_form_pdf(path: Path, *, xfa: bool = False, pages: int = 2) -> Path:
+    """Write a fillable form covering each field type PeeDeeF handles.
+
+    Page 1: text ``name``, multi-line ``address``, comb ``ssn`` (9 boxes),
+    read-only ``office``, checkbox ``agree``, a three-button radio group
+    ``shirt`` (states A, B, C), dropdown ``state`` and list ``size``.
+    Every later page repeats the ``name`` field as a second widget.
+    With ``xfa`` the form also carries an XFA entry, as IRS forms do.
+    """
+    doc = pymupdf.open()
+    for _ in range(pages):
+        doc.new_page(width=612, height=792)
+    first = doc[0]
+
+    def widget(page: pymupdf.Page, kind: int, name: str, rect: tuple, **attrs: object) -> None:
+        w = pymupdf.Widget()
+        w.field_type = kind
+        w.field_name = name
+        w.rect = pymupdf.Rect(rect)
+        for key, value in attrs.items():
+            setattr(w, key, value)
+        page.add_widget(w)
+
+    text = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget(first, text, "name", (72, 72, 300, 90), text_fontsize=11)
+    widget(first, text, "address", (72, 100, 300, 150), field_flags=1 << 12)
+    widget(first, text, "ssn", (72, 160, 252, 180), text_maxlen=9, field_flags=1 << 24)
+    widget(first, text, "office", (72, 190, 300, 208), field_value="HQ", field_flags=1)
+    widget(first, pymupdf.PDF_WIDGET_TYPE_CHECKBOX, "agree", (72, 220, 84, 232), field_value=False)
+    widget(
+        first,
+        pymupdf.PDF_WIDGET_TYPE_COMBOBOX,
+        "state",
+        (72, 290, 200, 308),
+        choice_values=["FL", "GA", "NY"],
+        field_value="FL",
+    )
+    widget(
+        first,
+        pymupdf.PDF_WIDGET_TYPE_LISTBOX,
+        "size",
+        (72, 320, 200, 370),
+        choice_values=["Small", "Medium", "Large"],
+        field_value="Small",
+    )
+    for number in range(1, pages):
+        widget(doc[number], text, "name", (72, 72, 300, 90), text_fontsize=11)
+
+    # A proper radio group: one parent field, one widget per choice. Raw PDF
+    # rectangles count from the bottom, so these sit 250-262 pt from the top.
+    def appearance(on: bool) -> int:
+        xref = doc.get_new_xref()
+        doc.update_object(xref, "<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] >>")
+        doc.update_stream(xref, b"0 g 3 3 6 6 re f" if on else b" ")
+        return xref
+
+    parent = doc.get_new_xref()
+    kids = []
+    for state, x in (("A", 72), ("B", 120), ("C", 168)):
+        kid = doc.get_new_xref()
+        on, off = appearance(True), appearance(False)
+        doc.update_object(
+            kid,
+            f"<< /Type /Annot /Subtype /Widget /Rect [{x} 530 {x + 12} 542] "
+            f"/Parent {parent} 0 R /F 4 /AS /Off /MK << /CA (l) >> "
+            f"/AP << /N << /{state} {on} 0 R /Off {off} 0 R >> >> /P {first.xref} 0 R >>",
+        )
+        kids.append(kid)
+    refs = " ".join(f"{k} 0 R" for k in kids)
+    doc.update_object(parent, f"<< /FT /Btn /Ff 49152 /T (shirt) /V /Off /Kids [{refs}] >>")
+    annots = doc.xref_get_key(first.xref, "Annots")[1].strip("[]")
+    doc.xref_set_key(first.xref, "Annots", f"[{annots} {refs}]")
+    catalog = doc.pdf_catalog()
+    fields = doc.xref_get_key(catalog, "AcroForm/Fields")[1].strip("[]")
+    doc.xref_set_key(catalog, "AcroForm/Fields", f"[{fields} {parent} 0 R]")
+    if xfa:
+        packet = doc.get_new_xref()
+        doc.update_object(packet, "<< >>")
+        doc.update_stream(packet, b"<template/>")
+        doc.xref_set_key(catalog, "AcroForm/XFA", f"[(template) {packet} 0 R]")
+    doc.save(str(path))
+    doc.close()
+    return path

@@ -14,9 +14,11 @@ from peedeef.engine.base import (
     Box,
     Color,
     EngineError,
+    FormField,
     OutlineItem,
     PageSize,
     PdfDocument,
+    Point,
     Word,
 )
 
@@ -31,6 +33,8 @@ BLUE: Color = (0.2, 0.55, 1.0)
 PINK: Color = (1.0, 0.45, 0.75)
 ORANGE: Color = (1.0, 0.6, 0.1)
 RED: Color = (0.9, 0.1, 0.1)
+BLACK: Color = (0.0, 0.0, 0.0)
+NAVY: Color = (0.05, 0.15, 0.5)
 
 PALETTE: dict[str, Color] = {
     "Yellow": YELLOW,
@@ -39,6 +43,8 @@ PALETTE: dict[str, Color] = {
     "Pink": PINK,
     "Orange": ORANGE,
     "Red": RED,
+    "Navy": NAVY,
+    "Black": BLACK,
 }
 
 DEFAULT_COLORS: dict[AnnotKind, Color] = {
@@ -46,7 +52,15 @@ DEFAULT_COLORS: dict[AnnotKind, Color] = {
     AnnotKind.UNDERLINE: BLUE,
     AnnotKind.STRIKEOUT: RED,
     AnnotKind.NOTE: YELLOW,
+    AnnotKind.TEXTBOX: BLACK,
+    AnnotKind.RECTANGLE: RED,
+    AnnotKind.LINE: RED,
+    AnnotKind.ARROW: RED,
+    AnnotKind.INK: NAVY,
 }
+
+DEFAULT_FONT_SIZE = 12.0
+DEFAULT_LINE_WIDTH = 2.0
 
 
 class Editor:
@@ -125,6 +139,64 @@ class Editor:
         """Delete an annotation."""
         self._before_edit()
         self._doc.delete_annotation(annot.page, annot.id)
+
+    # ----- added content -------------------------------------------------------
+
+    def add_text_box(
+        self, page: int, box: Box, text: str, font_size: float, color: Color | None = None
+    ) -> int:
+        """Add a text box. Return its id."""
+        self._before_edit()
+        color = color or DEFAULT_COLORS[AnnotKind.TEXTBOX]
+        return self._doc.add_text_box(page, box, text, font_size, color, self.author)
+
+    def add_shape(
+        self,
+        page: int,
+        kind: AnnotKind,
+        start: Point,
+        end: Point,
+        color: Color | None = None,
+        width: float = DEFAULT_LINE_WIDTH,
+    ) -> int:
+        """Add a rectangle, line or arrow. Return its id."""
+        self._before_edit()
+        color = color or DEFAULT_COLORS[kind]
+        return self._doc.add_shape(page, kind, start, end, color, width, self.author)
+
+    def add_ink(
+        self,
+        page: int,
+        strokes: list[list[Point]],
+        color: Color | None = None,
+        width: float = DEFAULT_LINE_WIDTH,
+    ) -> int:
+        """Add a freehand drawing. Return its id."""
+        self._before_edit()
+        color = color or DEFAULT_COLORS[AnnotKind.INK]
+        return self._doc.add_ink(page, strokes, color, width, self.author)
+
+    def add_image(self, page: int, box: Box, image: bytes) -> int:
+        """Add a picture. Return its id."""
+        self._before_edit()
+        return self._doc.add_image(page, box, image, self.author)
+
+    def move(self, annot: Annotation, dx: float, dy: float) -> int:
+        """Move an annotation. Return its id afterwards (lines and drawings get a new one)."""
+        self._before_edit()
+        return self._doc.move_annotation(annot.page, annot.id, dx, dy)
+
+    def resize(self, annot: Annotation, box: Box) -> int:
+        """Give a text box, rectangle or picture a new area. Return its id."""
+        self._before_edit()
+        return self._doc.resize_annotation(annot.page, annot.id, box)
+
+    # ----- forms ------------------------------------------------------------------
+
+    def set_field(self, field: FormField, value: str) -> list[int]:
+        """Fill a form field (one undo step). Return the pages that changed."""
+        self._before_edit()
+        return self._doc.set_field(field.page, field.id, value)
 
     # ----- pages ---------------------------------------------------------------
 

@@ -16,12 +16,14 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QIcon,
+    QImageReader,
     QKeySequence,
     QPixmap,
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
+    QDoubleSpinBox,
     QFileDialog,
     QInputDialog,
     QLabel,
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QSpinBox,
     QStackedWidget,
     QTabWidget,
@@ -39,7 +42,8 @@ from PySide6.QtWidgets import (
 )
 
 from peedeef import APP_NAME, __version__
-from peedeef.core.editing import PALETTE
+from peedeef.core.editing import DEFAULT_FONT_SIZE, DEFAULT_LINE_WIDTH, PALETTE
+from peedeef.core.geometry import image_box
 from peedeef.core.layout import MARGIN_PX
 from peedeef.core.pages import SplitPart, format_page_ranges, safe_file_stem
 from peedeef.core.recovery import RecoveryStore
@@ -53,9 +57,11 @@ from peedeef.engine.base import (
     Box,
     Color,
     EngineError,
+    FormField,
     OutlineItem,
     PdfDocument,
     PdfEngine,
+    Point,
     is_image_file,
 )
 from peedeef.ui.document_tab import DocumentTab
@@ -70,7 +76,8 @@ from peedeef.ui.page_dialogs import (
     SplitDialog,
     SplitPlan,
 )
-from peedeef.ui.page_view import PageView
+from peedeef.ui.page_view import PageView, Tool
+from peedeef.ui.printing import PrintDialog, PrintSettings, make_printer, print_pages
 from peedeef.ui.redaction_dialogs import ApplyDialog, FindMarkDialog, ReportDialog
 from peedeef.ui.side_panel import SidePanel
 
@@ -79,6 +86,16 @@ DEFAULT_MAX_OPEN_ZOOM = 1.5
 MAX_RECENT_FILES = 10
 EMPTY_MESSAGE = "Open a PDF with File > Open, or drag one here."
 AUTOSAVE_INTERVAL_MS = 60_000
+
+PICTURE_FILTER = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff)"
+TOOL_HINTS = {
+    Tool.TEXTBOX: "Click or drag on the page to add a text box, then type. Esc when done.",
+    Tool.RECTANGLE: "Drag to draw a rectangle. Esc when done.",
+    Tool.LINE: "Drag to draw a line. Esc when done.",
+    Tool.ARROW: "Drag to draw an arrow; it points where you let go. Esc when done.",
+    Tool.INK: "Draw with the mouse. Press Enter or pick another tool to finish the drawing.",
+    Tool.IMAGE: "Click to place the picture, or drag a box for it. Esc when done.",
+}
 
 # Answers from the unsaved-changes prompt.
 SAVE, DISCARD, CANCEL = "save", "discard", "cancel"
@@ -166,6 +183,9 @@ class MainWindow(QMainWindow):
         self.ask_split: Callable[[str, int, list[OutlineItem], Path], SplitPlan | None] = (
             self._dialog_split
         )
+        self.choose_image: Callable[[], Path | None] = self._dialog_image
+        self.ask_print: Callable[[int, int, list[int]], PrintSettings | None] = self._dialog_print
+        self._image: tuple[bytes, int, int] | None = None  # picture being placed, with size
 
         self.setWindowTitle(APP_NAME)
         self.resize(1200, 900)
@@ -263,6 +283,13 @@ class MainWindow(QMainWindow):
         action.triggered.connect(slot)
         return action
 
+    def _tool_button(self, text: str, shortcut: str | None, tool: Tool) -> QAction:
+        action = QAction(text, self)
+        if shortcut is not None:
+            action.setShortcut(QKeySequence(shortcut))
+        action.triggered.connect(lambda: self._tool_action(tool, action))
+        return action
+
     def _build_actions(self) -> None:
         std = QKeySequence.StandardKey
         self.act_open = self._action("&Open...", QKeySequence(std.Open), self.open_dialog)
@@ -329,6 +356,52 @@ class MainWindow(QMainWindow):
         self.act_last_report = self._action(
             "Show Last &Verification Report", None, self._show_last_report
         )
+        self.act_select = self._action("&Select and Fill", None, lambda: self.set_tool(Tool.SELECT))
+        self.act_text_box = self._tool_button("&Text Box", "Ctrl+Shift+T", Tool.TEXTBOX)
+        self.act_rectangle = self._tool_button("&Rectangle", None, Tool.RECTANGLE)
+        self.act_line = self._tool_button("&Line", None, Tool.LINE)
+        self.act_arrow = self._tool_button("&Arrow", None, Tool.ARROW)
+        self.act_ink = self._tool_button("&Draw", "Ctrl+Shift+W", Tool.INK)
+        self.act_image = self._tool_button("&Picture...", None, Tool.IMAGE)
+        self._tool_actions = {
+            Tool.SELECT: self.act_select,
+            Tool.NOTE: self.act_note,
+            Tool.REDACT: self.act_redact_area,
+            Tool.TEXTBOX: self.act_text_box,
+            Tool.RECTANGLE: self.act_rectangle,
+            Tool.LINE: self.act_line,
+            Tool.ARROW: self.act_arrow,
+            Tool.INK: self.act_ink,
+            Tool.IMAGE: self.act_image,
+        }
+        tools = QActionGroup(self)
+        tools.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
+        for act in self._tool_actions.values():
+            act.setCheckable(True)
+            tools.addAction(act)
+        self.act_select.setChecked(True)
+        self.act_print = self._action("&Print...", QKeySequence(std.Print), self.print_document)
+        self.act_highlight_fields = self._action(
+            "Highlight &Form Fields", None, self._toggle_field_highlight
+        )
+        self.act_highlight_fields.setCheckable(True)
+        self.act_highlight_fields.setChecked(
+            str(self._settings.value("highlight_fields", "true")).lower() != "false"
+        )
+        self.width_spin = QDoubleSpinBox(self)
+        self.width_spin.setRange(0.5, 20)
+        self.width_spin.setSingleStep(0.5)
+        self.width_spin.setDecimals(1)
+        self.width_spin.setSuffix(" pt")
+        self.width_spin.setValue(DEFAULT_LINE_WIDTH)
+        self.width_spin.setToolTip("Line width for new shapes and drawings")
+        self.width_spin.valueChanged.connect(lambda _v: self._apply_style())
+        self.font_spin = QSpinBox(self)
+        self.font_spin.setRange(4, 72)
+        self.font_spin.setSuffix(" pt")
+        self.font_spin.setValue(round(DEFAULT_FONT_SIZE))
+        self.font_spin.setToolTip("Text size for new text boxes")
+        self.font_spin.valueChanged.connect(lambda _v: self._apply_style())
         self.act_close = self._action("&Close", QKeySequence(std.Close), self.close_document)
         self.act_exit = self._action("E&xit", QKeySequence(std.Quit), self.close)
         self.act_copy = self._action("&Copy", QKeySequence(std.Copy), self.copy_selection)
@@ -364,8 +437,11 @@ class MainWindow(QMainWindow):
         self.recent_menu = QMenu("Open &Recent", self)
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         file_menu.addMenu(self.recent_menu)
-        file_menu.addActions([self.act_save, self.act_save_as, self.act_close])
+        file_menu.addActions([self.act_save, self.act_save_as])
         file_menu.addSeparator()
+        file_menu.addAction(self.act_print)
+        file_menu.addSeparator()
+        file_menu.addAction(self.act_close)
         file_menu.addAction(self.act_exit)
 
         edit_menu = bar.addMenu("&Edit")
@@ -380,6 +456,7 @@ class MainWindow(QMainWindow):
             [self.act_zoom_in, self.act_zoom_out, self.act_zoom_100, self.act_fit_width]
         )
         view_menu.addSeparator()
+        view_menu.addAction(self.act_highlight_fields)
         view_menu.addAction(self.act_panel)
 
         pages_menu = bar.addMenu("&Pages")
@@ -391,6 +468,20 @@ class MainWindow(QMainWindow):
         comment_menu.addMenu(self.color_menu)
         comment_menu.addSeparator()
         comment_menu.addActions([self.act_edit_annot, self.act_delete_annot])
+
+        add_menu = bar.addMenu("&Add")
+        add_menu.addAction(self.act_select)
+        add_menu.addSeparator()
+        add_menu.addActions(
+            [
+                self.act_text_box,
+                self.act_rectangle,
+                self.act_line,
+                self.act_arrow,
+                self.act_ink,
+                self.act_image,
+            ]
+        )
 
         redact_menu = bar.addMenu("&Redact")
         redact_menu.addActions([self.act_redact_text, self.act_redact_area, self.act_find_mark])
@@ -439,6 +530,29 @@ class MainWindow(QMainWindow):
         self.addToolBar(cb)
 
         self.addToolBarBreak()
+        ab = QToolBar("Add", self)
+        ab.setObjectName("AddToolbar")
+        ab.setMovable(False)
+        self.act_select.setIconText("Select")
+        self.act_text_box.setIconText("Text Box")
+        self.act_image.setIconText("Picture")
+        ab.addActions(
+            [
+                self.act_select,
+                self.act_text_box,
+                self.act_rectangle,
+                self.act_line,
+                self.act_arrow,
+                self.act_ink,
+                self.act_image,
+            ]
+        )
+        ab.addWidget(QLabel(" Width ", self))
+        ab.addWidget(self.width_spin)
+        ab.addWidget(QLabel(" Text ", self))
+        ab.addWidget(self.font_spin)
+        self.addToolBar(ab)
+
         rb = QToolBar("Redact", self)
         rb.setObjectName("RedactToolbar")
         rb.setMovable(False)
@@ -545,6 +659,18 @@ class MainWindow(QMainWindow):
         view.note_requested.connect(self._place_note)
         view.area_marked.connect(self._mark_area)
         view.context_requested.connect(self._show_context_menu)
+        view.shape_drawn.connect(self._add_shape)
+        view.text_box_committed.connect(self._add_text_box)
+        view.text_box_edited.connect(self._edit_text_box)
+        view.ink_drawn.connect(self._add_ink)
+        view.image_placed.connect(self._place_image)
+        view.annotation_moved.connect(self._move_annotation)
+        view.annotation_resized.connect(self._resize_annotation)
+        view.field_changed.connect(self._fill_field)
+        view.field_refused.connect(lambda text: self.statusBar().showMessage(text, 5000))
+        view.tool_changed.connect(self._on_tool_changed)
+        view.highlight_fields = self.act_highlight_fields.isChecked()
+        self._style_view(view)
         index = self.tabs.addTab(tab, session.file_label)
         self.tabs.setTabToolTip(index, tooltip)
         self._stack.setCurrentWidget(self.tabs)
@@ -552,6 +678,11 @@ class MainWindow(QMainWindow):
         session.set_zoom(min(self._fit_width_zoom(), DEFAULT_MAX_OPEN_ZOOM))
         tab.show_document()
         self._on_tab_changed(index)
+        if view.has_form:
+            self.statusBar().showMessage(
+                "This PDF has form fields. Click a shaded field to fill it; Tab moves to the next.",
+                10000,
+            )
         return tab
 
     def _unlock(self, session: DocumentSession, interactive: bool) -> bool:
@@ -576,6 +707,7 @@ class MainWindow(QMainWindow):
         widget = self.tabs.widget(index)
         if not isinstance(widget, DocumentTab):
             return True
+        widget.page_view.commit_pending()
         if widget.session.editor.dirty:
             self.tabs.setCurrentIndex(index)
             answer = self.ask_save_changes(widget.session.file_label)
@@ -618,7 +750,10 @@ class MainWindow(QMainWindow):
 
     def _on_tab_changed(self, _index: int) -> None:
         tab = self.current_tab
-        self.act_redact_area.setChecked(tab is not None and tab.page_view.redact_mode)
+        for other in self._tabs():
+            if other is not tab:
+                other.page_view.commit_pending()
+        self._sync_tool_actions(tab.page_view.tool if tab is not None else Tool.SELECT)
         self.side_panel.set_document(tab)
         if tab is not None:
             self._refresh_titles()
@@ -800,8 +935,9 @@ class MainWindow(QMainWindow):
     # ----- comments and annotations ------------------------------------------------------
 
     def set_color(self, color: Color | None) -> None:
-        """Colour for new markups and notes; ``None`` uses each type's default."""
+        """Colour for new markups, notes and content; ``None`` uses each type's default."""
         self._color = color
+        self._apply_style()
 
     def markup(self, kind: AnnotKind) -> None:
         """Highlight, underline or strike out the selected text."""
@@ -820,22 +956,183 @@ class MainWindow(QMainWindow):
         self._after_edit(tab, set(pages))
 
     def _toggle_note_mode(self) -> None:
+        self._tool_action(Tool.NOTE, self.act_note)
+
+    # ----- tools ---------------------------------------------------------------------
+
+    def set_tool(self, tool: Tool) -> None:
+        """Make ``tool`` active in the current tab."""
         tab = self.current_tab
         if tab is None:
-            self.act_note.setChecked(False)
+            self._sync_tool_actions(Tool.SELECT)
             return
-        tab.page_view.note_mode = self.act_note.isChecked()
-        if tab.page_view.note_mode:
-            tab.page_view.redact_mode = False
-            self.act_redact_area.setChecked(False)
+        if tool == Tool.IMAGE and not self._load_image():
+            tool = Tool.SELECT
+        tab.page_view.set_tool(tool)
+        self._sync_tool_actions(tab.page_view.tool)
+        if tool == Tool.NOTE:
             self.statusBar().showMessage("Click on the page where the note should go.", 5000)
+        elif tool == Tool.REDACT:
+            self.statusBar().showMessage(
+                "Drag a box over each area to redact. Click Redact Area again when done.", 8000
+            )
+        elif tool in TOOL_HINTS:
+            self.statusBar().showMessage(TOOL_HINTS[tool], 8000)
+
+    def _tool_action(self, tool: Tool, action: QAction) -> None:
+        """A tool button was clicked: switch to it, or back to Select if it was on."""
+        self.set_tool(tool if action.isChecked() else Tool.SELECT)
+
+    def _on_tool_changed(self, value: str) -> None:
+        tab = self.current_tab
+        if tab is not None and self.sender() is tab.page_view:
+            self._sync_tool_actions(Tool(value))
+
+    def _sync_tool_actions(self, tool: Tool) -> None:
+        for each, act in self._tool_actions.items():
+            act.setChecked(each == tool)
+
+    def _load_image(self) -> bool:
+        """Ask for a picture to place. Return False if none was chosen or it cannot be read."""
+        path = self.choose_image()
+        if path is None:
+            return False
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            self.show_error(f"Could not read {path.name}: {exc}")
+            return False
+        reader = QImageReader(str(path))
+        size = reader.size()
+        if not size.isValid() or size.width() <= 0:
+            self.show_error(f"{path.name} is not a picture PeeDeeF can read.")
+            return False
+        self._image = (data, size.width(), size.height())
+        self._remember_dir(path)
+        return True
+
+    def _style_view(self, view: PageView) -> None:
+        view.draw_color = self._color
+        view.line_width = self.width_spin.value()
+        view.font_size = float(self.font_spin.value())
+
+    def _apply_style(self) -> None:
+        for tab in self._tabs():
+            self._style_view(tab.page_view)
+
+    def _toggle_field_highlight(self) -> None:
+        on = self.act_highlight_fields.isChecked()
+        self._settings.setValue("highlight_fields", "true" if on else "false")
+        for tab in self._tabs():
+            tab.page_view.highlight_fields = on
+            tab.page_view.viewport().update()
+
+    def _content_edit(self, tab: DocumentTab, action: Callable[[], object]) -> object | None:
+        """Run an edit that adds or changes content; show errors in the status bar."""
+        try:
+            return action()
+        except EngineError as exc:
+            self.statusBar().showMessage(str(exc), 6000)
+            return None
+
+    def _view_tab(self) -> DocumentTab | None:
+        """Tab whose page view sent the current signal (falls back to the active tab)."""
+        sender = self.sender()
+        for tab in self._tabs():
+            if tab.page_view is sender:
+                return tab
+        return self.current_tab
+
+    def _select_new(self, tab: DocumentTab, page: int, annot_id: object) -> None:
+        if not isinstance(annot_id, int):
+            return
+        for annot in tab.page_view.annotations(page):
+            if annot.id == annot_id:
+                tab.page_view.select_annotation(annot)
+                return
+
+    def _add_shape(self, page: int, kind: object, start: object, end: object) -> None:
+        tab = self._view_tab()
+        if tab is None or not isinstance(kind, AnnotKind):
+            return
+        a: Point = start  # type: ignore[assignment]
+        b: Point = end  # type: ignore[assignment]
+        width = self.width_spin.value()
+        if self._content_edit(
+            tab, lambda: tab.session.editor.add_shape(page, kind, a, b, self._color, width)
+        ):
+            self._after_edit(tab, {page})
+
+    def _add_text_box(self, page: int, box: object, text: str) -> None:
+        tab = self._view_tab()
+        if tab is None or not isinstance(box, Box):
+            return
+        size = float(self.font_spin.value())
+        new_id = self._content_edit(
+            tab, lambda: tab.session.editor.add_text_box(page, box, text, size, self._color)
+        )
+        if new_id:
+            self._after_edit(tab, {page})
+
+    def _edit_text_box(self, annot: object, text: str) -> None:
+        tab = self._view_tab()
+        if tab is None or not isinstance(annot, Annotation):
+            return
+        self._content_edit(tab, lambda: tab.session.editor.set_text(annot, text))
+        self._after_edit(tab, {annot.page})
+
+    def _add_ink(self, page: int, strokes: object) -> None:
+        tab = self._view_tab()
+        if tab is None or not isinstance(strokes, list):
+            return
+        width = self.width_spin.value()
+        if self._content_edit(
+            tab, lambda: tab.session.editor.add_ink(page, strokes, self._color, width)
+        ):
+            self._after_edit(tab, {page})
+
+    def _place_image(self, page: int, area: object) -> None:
+        tab = self._view_tab()
+        if tab is None or not isinstance(area, Box) or self._image is None:
+            return
+        data, width, height = self._image
+        size = tab.session.document.page_size(page)
+        box = image_box(width, height, area, size.width, size.height)
+        new_id = self._content_edit(tab, lambda: tab.session.editor.add_image(page, box, data))
+        if new_id:
+            self._after_edit(tab, {page})
+
+    def _move_annotation(self, annot: object, dx: float, dy: float) -> None:
+        tab = self._view_tab()
+        if tab is None or not isinstance(annot, Annotation):
+            return
+        new_id = self._content_edit(tab, lambda: tab.session.editor.move(annot, dx, dy))
+        if new_id is not None:
+            self._after_edit(tab, {annot.page})
+            self._select_new(tab, annot.page, new_id)
+
+    def _resize_annotation(self, annot: object, box: object) -> None:
+        tab = self._view_tab()
+        if tab is None or not isinstance(annot, Annotation) or not isinstance(box, Box):
+            return
+        new_id = self._content_edit(tab, lambda: tab.session.editor.resize(annot, box))
+        if new_id is not None:
+            self._after_edit(tab, {annot.page})
+            self._select_new(tab, annot.page, new_id)
+
+    def _fill_field(self, field: object, value: str) -> None:
+        tab = self._view_tab()
+        if tab is None or not isinstance(field, FormField):
+            return
+        pages = self._content_edit(tab, lambda: tab.session.editor.set_field(field, value))
+        if isinstance(pages, list):
+            self._after_edit(tab, set(pages))
 
     def _place_note(self, page: int, x: float, y: float) -> None:
         tab = self.current_tab
-        self.act_note.setChecked(False)
         if tab is None:
             return
-        tab.page_view.note_mode = False
+        self.set_tool(Tool.SELECT)
         text = self.prompt_text("Add Note", "")
         if text is None:
             return
@@ -856,9 +1153,12 @@ class MainWindow(QMainWindow):
             self.edit_annotation_text(annot)
 
     def edit_annotation_text(self, annot: Annotation) -> None:
-        """Edit the comment text of ``annot``."""
+        """Edit the comment text of ``annot`` (a text box is edited on the page)."""
         tab = self.current_tab
         if tab is None or not isinstance(annot, Annotation):
+            return
+        if annot.kind == AnnotKind.TEXTBOX:
+            tab.page_view.edit_text_box(annot)
             return
         text = self.prompt_text("Edit Comment", annot.contents)
         if text is None or text == annot.contents:
@@ -893,6 +1193,8 @@ class MainWindow(QMainWindow):
     def undo(self) -> None:
         """Undo the last edit in the active document."""
         tab = self.current_tab
+        if tab is not None:
+            tab.page_view.commit_pending()
         if tab is not None and tab.session.editor.can_undo:
             tab.session.editor.undo()
             self._after_page_change(tab)
@@ -900,6 +1202,8 @@ class MainWindow(QMainWindow):
     def redo(self) -> None:
         """Redo the last undone edit in the active document."""
         tab = self.current_tab
+        if tab is not None:
+            tab.page_view.commit_pending()
         if tab is not None and tab.session.editor.can_redo:
             tab.session.editor.redo()
             self._after_page_change(tab)
@@ -927,20 +1231,7 @@ class MainWindow(QMainWindow):
         return "Marked for redaction. Nothing is removed until you use Apply Redactions."
 
     def _toggle_redact_mode(self) -> None:
-        tab = self.current_tab
-        if tab is None:
-            self.act_redact_area.setChecked(False)
-            return
-        tab.page_view.redact_mode = self.act_redact_area.isChecked()
-        if tab.page_view.redact_mode:
-            tab.page_view.note_mode = False
-            self.act_note.setChecked(False)
-            tab.page_view.clear_selection()
-            self.statusBar().showMessage(
-                "Drag a box over each area to redact. Click Redact Area again when done.", 8000
-            )
-        else:
-            tab.page_view.viewport().unsetCursor()
+        self._tool_action(Tool.REDACT, self.act_redact_area)
 
     def _mark_area(self, page: int, box: object) -> None:
         tab = self.current_tab
@@ -1038,7 +1329,8 @@ class MainWindow(QMainWindow):
 
     def _show_context_menu(self, global_pos: QPoint) -> None:
         menu = QMenu(self)
-        if self._selected_annotation() is not None:
+        selected = self._selected_annotation()
+        if selected is not None:
             menu.addAction(self.act_edit_annot)
             colors = menu.addMenu("Color")
             for name, color in PALETTE.items():
@@ -1055,6 +1347,7 @@ class MainWindow(QMainWindow):
             menu.addAction(self.act_redact_text)
         else:
             menu.addAction(self.act_note)
+            menu.addAction(self.act_text_box)
             menu.addAction(self.act_redact_area)
             menu.addAction(self.act_select_all)
         menu.exec(global_pos)
@@ -1356,6 +1649,48 @@ class MainWindow(QMainWindow):
     def _remember_dir(self, path: Path) -> None:
         self._settings.setValue("last_dir", str(path.resolve().parent))
 
+    # ----- printing -----------------------------------------------------------------------------
+
+    def print_document(self) -> int:
+        """Ask for print settings and print the active document. Return pages printed."""
+        tab = self.current_tab
+        if tab is None:
+            return 0
+        tab.page_view.commit_pending()
+        session = tab.session
+        selected = self.side_panel.selected_pages() if self.side_panel_tab() is tab else []
+        settings = self.ask_print(session.page_count, session.current_page, selected)
+        if settings is None or not settings.pages:
+            return 0
+        printer = make_printer(settings, session.title)
+        progress = QProgressDialog("Printing...", "Cancel", 0, len(settings.pages), self)
+        progress.setWindowTitle(APP_NAME)
+        progress.setMinimumDuration(500)
+
+        def step(done: int, total: int) -> bool:
+            progress.setMaximum(total)
+            progress.setValue(done)
+            progress.setLabelText(f"Printing page {min(done + 1, total)} of {total}...")
+            QApplication.processEvents()
+            return not progress.wasCanceled()
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            printed = print_pages(session.document, printer, settings, step)
+        except EngineError as exc:
+            QApplication.restoreOverrideCursor()
+            progress.close()
+            self.show_error(str(exc))
+            return 0
+        QApplication.restoreOverrideCursor()
+        progress.close()
+        where = settings.output_file or settings.printer_name
+        if printed < len(settings.pages):
+            self.statusBar().showMessage("Printing cancelled.", 5000)
+        else:
+            self.statusBar().showMessage(f"Sent {printed} page(s) to {where}.", 6000)
+        return printed
+
     # ----- saving and recovery ----------------------------------------------------------------
 
     def save(self, tab: DocumentTab | None = None) -> bool:
@@ -1363,6 +1698,7 @@ class MainWindow(QMainWindow):
         tab = tab or self.current_tab
         if tab is None:
             return False
+        tab.page_view.commit_pending()
         doc = tab.session.document
         if tab.session.editor.redacted:
             # A redacted file is always rewritten in full, never appended to.
@@ -1389,6 +1725,7 @@ class MainWindow(QMainWindow):
         tab = tab or self.current_tab
         if tab is None:
             return False
+        tab.page_view.commit_pending()
         editor = tab.session.editor
         record = editor.redaction_record
         if path is None:
@@ -1586,6 +1923,15 @@ class MainWindow(QMainWindow):
         dialog = SplitDialog(stem, count, outline, folder, self)
         return dialog.plan if dialog.exec() == SplitDialog.DialogCode.Accepted else None
 
+    def _dialog_image(self) -> Path | None:
+        start = str(self._settings.value("last_dir", ""))
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a Picture", start, PICTURE_FILTER)
+        return Path(path) if path else None
+
+    def _dialog_print(self, count: int, current: int, selected: list[int]) -> PrintSettings | None:
+        dialog = PrintDialog(count, current, self, selected=selected)
+        return dialog.settings if dialog.exec() == PrintDialog.DialogCode.Accepted else None
+
     def _dialog_save_path(self, suggested: str) -> Path | None:
         start = Path(str(self._settings.value("last_dir", ""))) / suggested
         path, _ = QFileDialog.getSaveFileName(self, "Save As", str(start), "PDF files (*.pdf)")
@@ -1620,11 +1966,17 @@ class MainWindow(QMainWindow):
         for act in (self.act_highlight, self.act_underline, self.act_strikeout):
             act.setEnabled(has_sel)
         self.act_note.setEnabled(has_doc)
+        for act in self._tool_actions.values():
+            act.setEnabled(has_doc)
+        self.act_print.setEnabled(has_doc)
         self.act_redact_text.setEnabled(has_sel)
         for act in (self.act_redact_area, self.act_find_mark, self.act_apply_redactions):
             act.setEnabled(has_doc)
         self.act_last_report.setEnabled(tab is not None and tab.last_report is not None)
         self.act_edit_annot.setEnabled(has_annot)
+        selected = tab.page_view.selected_annotation if tab is not None else None
+        is_text_box = selected is not None and selected.kind == AnnotKind.TEXTBOX
+        self.act_edit_annot.setText("&Edit Text" if is_text_box else "&Edit Comment...")
         self.act_delete_annot.setEnabled(has_annot)
         self.act_save.setEnabled(has_doc)
         self.act_save_as.setEnabled(has_doc)

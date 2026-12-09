@@ -7,35 +7,53 @@ view shows a scaled earlier render or a blank white page.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
 from itertools import count
 
-from PySide6.QtCore import QPoint, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QContextMenuEvent,
     QImage,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
+    QPainterPath,
     QPaintEvent,
     QPen,
+    QPolygonF,
     QResizeEvent,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QAbstractScrollArea, QWidget
+from PySide6.QtWidgets import QAbstractScrollArea, QMenu, QWidget
 
+from peedeef.core.editing import DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_LINE_WIDTH
+from peedeef.core.geometry import hits, normalized, resized, text_box_area
 from peedeef.core.layout import MARGIN_PX, PageLayout
 from peedeef.core.render_cache import RenderCache
 from peedeef.core.search import SearchResults
 from peedeef.core.selection import Selection, nearest_word
 from peedeef.engine.base import (
+    MOVABLE_KINDS,
+    OFF,
+    RESIZABLE_KINDS,
     Annotation,
+    AnnotKind,
     Box,
+    Color,
     EngineError,
+    FieldKind,
+    FormField,
     PageSize,
     PdfDocument,
+    Point,
     RenderedPage,
     Word,
 )
+from peedeef.ui.inline_editor import InlineEditor
 from peedeef.ui.render_worker import RenderRequest, RenderWorker
 
 BACKGROUND = QColor("#5f6368")
@@ -47,16 +65,64 @@ CURRENT_HIT_COLOR = QColor(255, 120, 0, 140)
 ANNOT_OUTLINE = QColor(0, 90, 200)
 REDACT_BAND = QColor(200, 0, 0)
 REDACT_BAND_FILL = QColor(200, 0, 0, 40)
+PLACE_BAND = QColor(26, 115, 232)
+FIELD_FILL = QColor(204, 215, 255, 110)
 MIN_AREA_PT = 2.0
 DRAG_THRESHOLD_PX = 4
+HANDLE_PX = 8
 PREFETCH_PAGES = 1
 SCROLL_STEP_PX = 60
+# Ink points closer than this (in points) to the previous one are skipped.
+INK_STEP_PT = 0.75
+
+FILLABLE = frozenset(
+    {FieldKind.TEXT, FieldKind.CHECKBOX, FieldKind.RADIO, FieldKind.COMBO, FieldKind.LIST}
+)
 
 _doc_ids = count(1)
 
 
+class Tool(StrEnum):
+    """What a left click or drag on the page does."""
+
+    SELECT = "select"
+    NOTE = "note"
+    REDACT = "redact"
+    TEXTBOX = "text box"
+    RECTANGLE = "rectangle"
+    LINE = "line"
+    ARROW = "arrow"
+    INK = "draw"
+    IMAGE = "image"
+
+
+# Tools that draw a box or line by dragging.
+_BAND_TOOLS = frozenset(
+    {Tool.REDACT, Tool.TEXTBOX, Tool.RECTANGLE, Tool.LINE, Tool.ARROW, Tool.IMAGE}
+)
+_SHAPE_KIND = {
+    Tool.RECTANGLE: AnnotKind.RECTANGLE,
+    Tool.LINE: AnnotKind.LINE,
+    Tool.ARROW: AnnotKind.ARROW,
+}
+
+
+@dataclass(slots=True)
+class _Drag:
+    """An annotation being moved or resized with the mouse (page points)."""
+
+    resize: bool
+    annot: Annotation
+    start: Point
+    now: Point
+
+
 def _to_qimage(page: RenderedPage) -> QImage:
     return QImage(page.samples, page.width, page.height, page.stride, QImage.Format.Format_RGB888)
+
+
+def _qcolor(color: Color) -> QColor:
+    return QColor.fromRgbF(*color)
 
 
 class PageView(QAbstractScrollArea):
@@ -70,6 +136,16 @@ class PageView(QAbstractScrollArea):
     note_requested = Signal(int, float, float)  # page, x, y in page points
     area_marked = Signal(int, object)  # page, Box in page points (redact area mode)
     context_requested = Signal(QPoint)  # global position for a context menu
+    shape_drawn = Signal(int, object, object, object)  # page, AnnotKind, start, end points
+    text_box_committed = Signal(int, object, str)  # page, Box, text of a new text box
+    text_box_edited = Signal(object, str)  # Annotation, new text
+    ink_drawn = Signal(int, object)  # page, list of strokes (lists of points)
+    image_placed = Signal(int, object)  # page, Box (a point-sized box for a click)
+    annotation_moved = Signal(object, float, float)  # Annotation, dx, dy in points
+    annotation_resized = Signal(object, object)  # Annotation, new Box
+    field_changed = Signal(object, str)  # FormField, new value
+    field_refused = Signal(str)  # why a field cannot be filled
+    tool_changed = Signal(str)  # Tool value
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create an empty view and its render thread."""
@@ -91,9 +167,27 @@ class PageView(QAbstractScrollArea):
         self._selected_annot: Annotation | None = None
         self._pending_annot: Annotation | None = None
         self._press_pos: QPoint | None = None
-        self.note_mode = False
-        self.redact_mode = False
+        self._tool = Tool.SELECT
         self._band: tuple[int, float, float, float, float] | None = None  # page, x0, y0, x1, y1
+        # Style for new content, set by the main window.
+        self.draw_color: Color | None = None  # None: each type's default colour
+        self.line_width = DEFAULT_LINE_WIDTH
+        self.font_size = DEFAULT_FONT_SIZE
+        self.image_aspect = 1.0  # width / height of the picture being placed
+        self.highlight_fields = True
+        self._fields: dict[int, list[FormField]] = {}
+        self._has_form = False
+        self._ink_page: int | None = None
+        self._ink: list[list[Point]] = []
+        self._stroke: list[Point] | None = None
+        self._drag: _Drag | None = None
+        self._editor: InlineEditor | None = None
+        # What the open editor changes: a FormField, an Annotation (text box)
+        # or (page, Box) for a new text box.
+        self._edit_target: FormField | Annotation | tuple[int, Box] | None = None
+        # Picks a value for a dropdown or list field; tests replace it.
+        self.choose_value: Callable[[FormField], str | None] = self._menu_choice
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.viewport().setMouseTracking(True)
         self._worker = RenderWorker()
         self._worker.rendered.connect(self._on_rendered)
@@ -107,6 +201,7 @@ class PageView(QAbstractScrollArea):
 
     def set_document(self, document: PdfDocument, zoom: float) -> None:
         """Show ``document`` from the top at ``zoom``."""
+        self._cancel_edits()
         self._cache.drop_document(self._doc_id)
         self._doc = document
         self._doc_id = next(_doc_ids)
@@ -115,6 +210,11 @@ class PageView(QAbstractScrollArea):
         self._current = 0
         self._words = {}
         self._annots = {}
+        self._fields = {}
+        try:
+            self._has_form = document.has_form
+        except EngineError:
+            self._has_form = False
         self._selected_annot = None
         self._selection = None
         self._search = None
@@ -130,12 +230,18 @@ class PageView(QAbstractScrollArea):
         """
         if self._doc is None:
             return
+        self._cancel_edits()
         self._cache.drop_document(self._doc_id)
         # A new id makes any render still in flight for the old layout be ignored.
         self._doc_id = next(_doc_ids)
         self._sizes = self._doc.page_sizes()
         self._words = {}
         self._annots = {}
+        self._fields = {}
+        try:
+            self._has_form = self._doc.has_form
+        except EngineError:
+            self._has_form = False
         self._selection = None
         self._search = None
         self.select_annotation(None)
@@ -149,11 +255,14 @@ class PageView(QAbstractScrollArea):
 
     def clear_page(self, message: str = "") -> None:
         """Remove the document and show ``message``."""
+        self._cancel_edits()
         self._cache.drop_document(self._doc_id)
         self._doc = None
         self._sizes = []
         self._words = {}
         self._annots = {}
+        self._fields = {}
+        self._has_form = False
         self._selected_annot = None
         self._selection = None
         self._search = None
@@ -189,6 +298,7 @@ class PageView(QAbstractScrollArea):
         new_rect = self._layout.page_rect(page)
         self.verticalScrollBar().setValue(round(new_rect.y + fraction * new_rect.height))
         self._schedule()
+        self._place_editor()
         self.viewport().update()
 
     def scroll_to_page(self, index: int) -> None:
@@ -269,10 +379,12 @@ class PageView(QAbstractScrollArea):
         if pages is None:
             self._annots.clear()
             self._words.clear()
+            self._fields.clear()
         else:
             for page in pages:
                 self._annots.pop(page, None)
                 self._words.pop(page, None)
+                self._fields.pop(page, None)
         if self._selected_annot is not None:
             still = [
                 a
@@ -297,9 +409,284 @@ class PageView(QAbstractScrollArea):
         page, x, y = hit
         # Last drawn is on top, so search in reverse.
         for annot in reversed(self.annotations(page)):
-            if annot.box.contains(x, y):
+            if hits(annot, x, y):
                 return annot
         return None
+
+    # ----- tools ----------------------------------------------------------------
+
+    @property
+    def tool(self) -> Tool:
+        """The active tool."""
+        return self._tool
+
+    def set_tool(self, tool: Tool) -> None:
+        """Switch tools. Finishes a drawing in progress and closes any editor."""
+        if tool == self._tool:
+            return
+        self.commit_pending()
+        self._tool = tool
+        self._band = None
+        self._drag = None
+        if tool != Tool.SELECT:
+            self.clear_selection()
+        self.viewport().unsetCursor()
+        self.tool_changed.emit(tool.value)
+        self.viewport().update()
+
+    @property
+    def note_mode(self) -> bool:
+        """True while the next click places a sticky note."""
+        return self._tool == Tool.NOTE
+
+    @note_mode.setter
+    def note_mode(self, on: bool) -> None:
+        self.set_tool(Tool.NOTE if on else Tool.SELECT)
+
+    @property
+    def redact_mode(self) -> bool:
+        """True while drags mark areas for redaction."""
+        return self._tool == Tool.REDACT
+
+    @redact_mode.setter
+    def redact_mode(self, on: bool) -> None:
+        self.set_tool(Tool.REDACT if on else Tool.SELECT)
+
+    def _color_for(self, kind: AnnotKind) -> Color:
+        return self.draw_color or DEFAULT_COLORS.get(kind, (0.0, 0.0, 0.0))
+
+    def commit_pending(self) -> None:
+        """Finish anything half done: an open editor (keeping its text) and a drawing."""
+        if self._editor is not None:
+            self._editor.finish(True)
+        self.finish_drawing()
+
+    def _cancel_edits(self) -> None:
+        """Drop an open editor and an unfinished drawing without saving them."""
+        if self._editor is not None:
+            editor, self._editor = self._editor, None
+            self._edit_target = None
+            editor.finish(False)
+        self._ink, self._ink_page, self._stroke = [], None, None
+        self._drag = None
+        self._band = None
+
+    def finish_drawing(self) -> None:
+        """Turn the strokes drawn so far into one drawing annotation."""
+        strokes, page = self._ink, self._ink_page
+        self._ink, self._ink_page, self._stroke = [], None, None
+        if strokes and page is not None:
+            self.ink_drawn.emit(page, strokes)
+        self.viewport().update()
+
+    @property
+    def has_pending_drawing(self) -> bool:
+        """True if strokes are drawn but not yet turned into an annotation."""
+        return bool(self._ink)
+
+    # ----- forms ------------------------------------------------------------------
+
+    @property
+    def has_form(self) -> bool:
+        """True if the document has form fields."""
+        return self._has_form
+
+    def form_fields(self, page: int) -> list[FormField]:
+        """Form fields on ``page``, cached until ``invalidate``."""
+        if self._doc is None or not self._has_form:
+            return []
+        if page not in self._fields:
+            try:
+                self._fields[page] = self._doc.form_fields(page)
+            except EngineError:
+                self._fields[page] = []
+        return self._fields[page]
+
+    def _field_at(self, pos: QPoint) -> FormField | None:
+        if not self._has_form:
+            return None
+        hit = self._page_point(pos)
+        if hit is None:
+            return None
+        page, x, y = hit
+        for field in self.form_fields(page):
+            if field.kind in FILLABLE and field.box.contains(x, y):
+                return field
+        return None
+
+    def activate_field(self, field: FormField) -> None:
+        """Fill ``field``: type into a text field, tick a box, or pick from a list."""
+        if field.read_only:
+            self.field_refused.emit("This field is read-only.")
+            return
+        if field.kind == FieldKind.TEXT:
+            self.edit_field(field)
+        elif field.kind == FieldKind.CHECKBOX:
+            self.field_changed.emit(field, OFF if field.checked else field.on_value)
+        elif field.kind == FieldKind.RADIO:
+            if not field.checked:
+                self.field_changed.emit(field, field.on_value)
+        elif field.kind in (FieldKind.COMBO, FieldKind.LIST):
+            self._choose(field)
+        else:
+            self.field_refused.emit(f"PeeDeeF cannot fill {field.kind.value} fields yet.")
+
+    def _choose(self, field: FormField) -> None:
+        if not field.choices:
+            self.field_refused.emit("This list has no choices.")
+            return
+        chosen = self.choose_value(field)
+        if chosen is not None and chosen != field.value:
+            self.field_changed.emit(field, chosen)
+
+    def _menu_choice(self, field: FormField) -> str | None:
+        """Show the field's choices in a menu just under it."""
+        menu = QMenu(self)
+        for choice in field.choices:
+            act = menu.addAction(choice)
+            act.setCheckable(True)
+            act.setChecked(choice == field.value)
+        rect = self._view_rect(field.page, field.box)
+        chosen = menu.exec(self.viewport().mapToGlobal(rect.bottomLeft().toPoint()))
+        return chosen.text() if chosen is not None else None
+
+    def edit_field(self, field: FormField) -> None:
+        """Open a text editor over a text field."""
+        self.commit_pending()
+        size = field.font_size or min(12.0, (field.box.y1 - field.box.y0) * 0.65)
+        if field.multiline and not field.font_size:
+            size = 10.0
+        self._open_editor(
+            field,
+            field.page,
+            field.box,
+            field.value,
+            multiline=field.multiline,
+            max_len=field.max_len,
+            size=size,
+        )
+
+    def edit_text_box(self, annot: Annotation) -> None:
+        """Open an editor over an existing text box."""
+        self.commit_pending()
+        self._open_editor(
+            annot,
+            annot.page,
+            annot.box,
+            annot.contents,
+            multiline=True,
+            max_len=0,
+            size=annot.font_size or DEFAULT_FONT_SIZE,
+        )
+
+    def _new_text_box(self, page: int, box: Box) -> None:
+        self._open_editor(
+            (page, box), page, box, "", multiline=True, max_len=0, size=self.font_size
+        )
+
+    def _open_editor(
+        self,
+        target: FormField | Annotation | tuple[int, Box],
+        page: int,
+        box: Box,
+        text: str,
+        *,
+        multiline: bool,
+        max_len: int,
+        size: float,
+    ) -> None:
+        editor = InlineEditor(
+            self.viewport(),
+            text,
+            multiline=multiline,
+            max_len=max_len,
+            font_px=round(size * self._zoom),
+        )
+        self._editor = editor
+        self._edit_target = target
+        editor.finished.connect(self._on_editor_finished)
+        self._ensure_visible(page, box)
+        self._place_editor()
+        editor.show()
+        self.viewport().update()
+
+    @property
+    def editor(self) -> InlineEditor | None:
+        """The open text editor, if any."""
+        return self._editor
+
+    def _edit_box(self) -> tuple[int, Box] | None:
+        target = self._edit_target
+        if isinstance(target, (FormField, Annotation)):
+            return target.page, target.box
+        return target
+
+    def _place_editor(self) -> None:
+        if self._editor is None:
+            return
+        where = self._edit_box()
+        if where is None:
+            return
+        rect = self._view_rect(*where).toAlignedRect()
+        min_h = self._editor.widget.fontMetrics().height() + 4
+        if rect.height() < min_h:
+            rect.setHeight(min_h)
+        self._editor.widget.setGeometry(rect.adjusted(-1, -1, 1, 1))
+
+    def _on_editor_finished(self, commit: bool, step: int) -> None:
+        target = self._edit_target
+        editor = self._editor
+        self._editor = None
+        self._edit_target = None
+        if editor is None or target is None:
+            return
+        text = editor.text
+        if commit:
+            if isinstance(target, FormField):
+                if text != target.value:
+                    self.field_changed.emit(target, text)
+            elif isinstance(target, Annotation):
+                if text != target.contents and text.strip():
+                    self.text_box_edited.emit(target, text)
+            elif text.strip():
+                self.text_box_committed.emit(target[0], target[1], text)
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.viewport().update()
+        if step and isinstance(target, FormField):
+            following = self._next_text_field(target, step)
+            if following is not None:
+                self.edit_field(following)
+
+    def _next_text_field(self, field: FormField, step: int) -> FormField | None:
+        """The next (or previous) fillable text field in tab order, wrapping around."""
+        order = [
+            f
+            for page in range(len(self._sizes))
+            for f in self.form_fields(page)
+            if f.kind == FieldKind.TEXT and not f.read_only
+        ]
+        ids = [f.id for f in order]
+        if field.id not in ids:
+            return None
+        return order[(ids.index(field.id) + step) % len(order)]
+
+    def _ensure_visible(self, page: int, box: Box) -> None:
+        rect = self._view_rect(page, box)
+        if rect.top() < 0 or rect.bottom() > self.viewport().height():
+            self.scroll_to_box(page, box)
+
+    def _view_rect(self, page: int, box: Box) -> QRectF:
+        """``box`` on ``page`` in viewport pixels."""
+        r = self._layout.page_rect(page)
+        z = self._zoom
+        x = r.x - self.horizontalScrollBar().value()
+        y = r.y - self.verticalScrollBar().value()
+        return QRectF(x + box.x0 * z, y + box.y0 * z, (box.x1 - box.x0) * z, (box.y1 - box.y0) * z)
+
+    def _handle_rect(self, annot: Annotation) -> QRect:
+        rect = self._view_rect(annot.page, annot.box)
+        corner = rect.bottomRight().toPoint()
+        return QRect(corner.x() - HANDLE_PX // 2, corner.y() - HANDLE_PX // 2, HANDLE_PX, HANDLE_PX)
 
     def has_selection(self) -> bool:
         """True if any text is selected."""
@@ -364,22 +751,61 @@ class PageView(QAbstractScrollArea):
         return None if index is None else (page, index)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
-        """Place a note, pick an annotation, or start a text selection."""
+        """Start whatever the active tool does with a left press."""
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
         point = event.position().toPoint()
-        if self.note_mode:
+        if self._editor is not None:
+            self._editor.finish(True)
+        tool = self._tool
+        if tool == Tool.NOTE:
             hit = self._page_point(point)
             if hit is not None:
                 self.note_requested.emit(*hit)
             return
-        if self.redact_mode:
+        if tool in _BAND_TOOLS:
             hit = self._page_point(point)
             self._band = (hit[0], hit[1], hit[2], hit[1], hit[2]) if hit is not None else None
             return
+        if tool == Tool.INK:
+            hit = self._page_point(point)
+            if hit is None:
+                return
+            if self._ink_page is not None and hit[0] != self._ink_page:
+                self.finish_drawing()  # a new page starts a new drawing
+            self._ink_page = hit[0]
+            self._stroke = [(hit[1], hit[2])]
+            self.viewport().update()
+            return
+        field = self._field_at(point)
+        if field is not None:
+            self.clear_selection()
+            self.select_annotation(None)
+            self.activate_field(field)
+            return
+        selected = self._selected_annot
+        if (
+            selected is not None
+            and selected.kind in RESIZABLE_KINDS
+            and self._handle_rect(selected).adjusted(-3, -3, 3, 3).contains(point)
+        ):
+            corner = (selected.box.x1, selected.box.y1)
+            self._drag = _Drag(True, selected, corner, corner)
+            return
         self._press_pos = point
         self._pending_annot = self._annot_at(point)
+        if self._pending_annot is not None and self._pending_annot.kind in MOVABLE_KINDS:
+            # Clicking a movable annotation selects it; dragging moves it.
+            hit = self._page_point(point)
+            if hit is not None:
+                self._drag = _Drag(False, self._pending_annot, hit[1:], hit[1:])
+            had = self._selection is not None
+            self._selection = None
+            self._dragging = False
+            if had:
+                self.selection_changed.emit(False)
+            return
         pos = self._word_at(point)
         had = self._selection is not None
         self._selection = Selection(pos, pos) if pos is not None else None
@@ -389,14 +815,33 @@ class PageView(QAbstractScrollArea):
         self.viewport().update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
-        """Extend the selection while dragging; show a text cursor over words."""
+        """Track the drag of the active tool; show a cursor that fits what is underneath."""
         point = event.position().toPoint()
-        if self.redact_mode:
+        tool = self._tool
+        if tool in _BAND_TOOLS or tool == Tool.INK:
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        if tool in _BAND_TOOLS:
             if self._band is not None:
                 page, x0, y0, _x1, _y1 = self._band
                 x1, y1 = self._clamped_page_point(page, point)
                 self._band = (page, x0, y0, x1, y1)
+                self.viewport().update()
+            return
+        if tool == Tool.INK:
+            if self._stroke is not None and self._ink_page is not None:
+                x, y = self._clamped_page_point(self._ink_page, point)
+                last = self._stroke[-1]
+                if math.hypot(x - last[0], y - last[1]) >= INK_STEP_PT:
+                    self._stroke.append((x, y))
+                    self.viewport().update()
+            return
+        if self._drag is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            moved = self._press_pos is None or (
+                (point - self._press_pos).manhattanLength() > DRAG_THRESHOLD_PX
+            )
+            if moved:
+                self._pending_annot = None
+                self._drag.now = self._clamped_page_point(self._drag.annot.page, point)
                 self.viewport().update()
             return
         if (
@@ -416,34 +861,60 @@ class PageView(QAbstractScrollArea):
             elif point.y() < 0:
                 self.verticalScrollBar().setValue(self.verticalScrollBar().value() - 20)
             return
+        self.viewport().setCursor(self._cursor_at(point))
+
+    def _cursor_at(self, point: QPoint) -> Qt.CursorShape:
+        if self._tool == Tool.NOTE:
+            return Qt.CursorShape.CrossCursor
+        selected = self._selected_annot
+        if (
+            selected is not None
+            and selected.kind in RESIZABLE_KINDS
+            and self._handle_rect(selected).adjusted(-3, -3, 3, 3).contains(point)
+        ):
+            return Qt.CursorShape.SizeFDiagCursor
+        field = self._field_at(point)
+        if field is not None:
+            if field.read_only:
+                return Qt.CursorShape.ForbiddenCursor
+            if field.kind == FieldKind.TEXT:
+                return Qt.CursorShape.IBeamCursor
+            return Qt.CursorShape.PointingHandCursor
+        annot = self._annot_at(point)
+        if annot is not None:
+            if annot.kind in MOVABLE_KINDS and annot == selected:
+                return Qt.CursorShape.SizeAllCursor
+            return Qt.CursorShape.PointingHandCursor
         hit = self._page_point(point)
-        over_text = hit is not None and any(
-            w.box.contains(hit[1], hit[2]) for w in self.words(hit[0])
-        )
-        if self.note_mode:
-            shape = Qt.CursorShape.CrossCursor
-        elif self._annot_at(point) is not None:
-            shape = Qt.CursorShape.PointingHandCursor
-        elif over_text:
-            shape = Qt.CursorShape.IBeamCursor
-        else:
-            shape = Qt.CursorShape.ArrowCursor
-        self.viewport().setCursor(shape)
+        if hit is not None and any(w.box.contains(hit[1], hit[2]) for w in self.words(hit[0])):
+            return Qt.CursorShape.IBeamCursor
+        return Qt.CursorShape.ArrowCursor
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
-        """Finish the selection. A click without a drag selects nothing."""
+        """Finish the drag of the active tool. A click without a drag selects nothing."""
         if event.button() != Qt.MouseButton.LeftButton:
             super().mouseReleaseEvent(event)
             return
         self._dragging = False
-        if self.redact_mode:
+        tool = self._tool
+        if tool in _BAND_TOOLS:
             band, self._band = self._band, None
             self.viewport().update()
             if band is not None:
-                page, x0, y0, x1, y1 = band
-                box = Box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-                if box.x1 - box.x0 >= MIN_AREA_PT and box.y1 - box.y0 >= MIN_AREA_PT:
-                    self.area_marked.emit(page, box)
+                self._finish_band(tool, band)
+            return
+        if tool == Tool.INK:
+            if self._stroke is not None:
+                if len(self._stroke) == 1:  # a click makes a dot
+                    x, y = self._stroke[0]
+                    self._stroke.append((x + 0.5, y + 0.5))
+                self._ink.append(self._stroke)
+                self._stroke = None
+                self.viewport().update()
+            return
+        drag, self._drag = self._drag, None
+        if drag is not None and self._pending_annot is None:
+            self._finish_drag(drag)
             return
         if self._pending_annot is not None:
             # A click on an annotation selects it instead of text.
@@ -465,6 +936,51 @@ class PageView(QAbstractScrollArea):
         self.selection_changed.emit(self._selection is not None)
         self.viewport().update()
 
+    def _finish_band(self, tool: Tool, band: tuple[int, float, float, float, float]) -> None:
+        page, x0, y0, x1, y1 = band
+        box = normalized(x0, y0, x1, y1)
+        big = box.x1 - box.x0 >= MIN_AREA_PT and box.y1 - box.y0 >= MIN_AREA_PT
+        if tool == Tool.REDACT:
+            if big:
+                self.area_marked.emit(page, box)
+        elif tool == Tool.TEXTBOX:
+            size = self._sizes[page]
+            self._new_text_box(page, text_box_area(box, size.width, size.height))
+        elif tool == Tool.IMAGE:
+            self.image_placed.emit(page, box if big else Box(x0, y0, x0, y0))
+        elif tool in _SHAPE_KIND:
+            if math.hypot(x1 - x0, y1 - y0) >= MIN_AREA_PT:
+                self.shape_drawn.emit(page, _SHAPE_KIND[tool], (x0, y0), (x1, y1))
+
+    def _finish_drag(self, drag: _Drag) -> None:
+        dx = drag.now[0] - drag.start[0]
+        dy = drag.now[1] - drag.start[1]
+        if abs(dx) < 0.5 and abs(dy) < 0.5:
+            self.select_annotation(drag.annot)
+            return
+        if drag.resize:
+            keep = drag.annot.kind == AnnotKind.IMAGE
+            self.annotation_resized.emit(drag.annot, resized(drag.annot.box, *drag.now, keep))
+        else:
+            self.annotation_moved.emit(drag.annot, dx, dy)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt name)
+        """Enter finishes a drawing; Escape finishes it and goes back to selecting."""
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._ink:
+            self.finish_drawing()
+            return
+        if key == Qt.Key.Key_Escape:
+            if self._band is not None or self._drag is not None:
+                self._band = None
+                self._drag = None
+                self.viewport().update()
+                return
+            if self._tool != Tool.SELECT:
+                self.set_tool(Tool.SELECT)
+                return
+        super().keyPressEvent(event)
+
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802 (Qt name)
         """Right-click: select the annotation under the cursor, then ask for a menu."""
         annot = self._annot_at(event.pos())
@@ -475,15 +991,19 @@ class PageView(QAbstractScrollArea):
         self.context_requested.emit(event.globalPos())
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802 (Qt name)
-        """Double-click selects the word under the cursor."""
-        if self.redact_mode:
+        """Double-click selects the word under the cursor, or opens an annotation."""
+        if self._tool != Tool.SELECT:
             return
-        annot = self._annot_at(event.position().toPoint())
+        point = event.position().toPoint()
+        if self._field_at(point) is not None:
+            return
+        annot = self._annot_at(point)
         if annot is not None:
+            self._drag = None
             self.select_annotation(annot)
             self.annotation_activated.emit(annot)
             return
-        pos = self._word_at(event.position().toPoint())
+        pos = self._word_at(point)
         if pos is not None:
             self._selection = Selection(pos, pos)
             self.selection_changed.emit(True)
@@ -546,6 +1066,7 @@ class PageView(QAbstractScrollArea):
             top = self.verticalScrollBar().value()
             self._set_current(self._layout.current_page(top, self.viewport().height()))
             self._schedule()
+        self._place_editor()
         self.viewport().update()
 
     # ----- Qt events ----------------------------------------------------------
@@ -555,6 +1076,7 @@ class PageView(QAbstractScrollArea):
         super().resizeEvent(event)
         self._relayout()
         self._schedule()
+        self._place_editor()
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802 (Qt name)
         """Ctrl+wheel zooms; plain wheel scrolls."""
@@ -600,6 +1122,14 @@ class PageView(QAbstractScrollArea):
                 target.x() + b.x0 * z, target.y() + b.y0 * z, (b.x1 - b.x0) * z, (b.y1 - b.y0) * z
             )
 
+        def view_point(p: Point) -> QPointF:
+            return QPointF(target.x() + p[0] * z, target.y() + p[1] * z)
+
+        if self.highlight_fields and self._tool == Tool.SELECT:
+            editing = self._edit_target
+            for field in self.form_fields(index):
+                if field.kind in FILLABLE and not field.read_only and field != editing:
+                    painter.fillRect(to_view(field.box), FIELD_FILL)
         if self._search is not None:
             for box, is_current in self._search.on_page(index):
                 painter.fillRect(to_view(box), CURRENT_HIT_COLOR if is_current else HIT_COLOR)
@@ -607,14 +1137,86 @@ class PageView(QAbstractScrollArea):
             for box in self._selection.boxes(index, self.words(index)):
                 painter.fillRect(to_view(box), SELECTION_COLOR)
         if self._band is not None and self._band[0] == index:
-            _page, x0, y0, x1, y1 = self._band
-            band = to_view(Box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
-            painter.setPen(QPen(REDACT_BAND, 1.5, Qt.PenStyle.DashLine))
-            painter.setBrush(REDACT_BAND_FILL)
-            painter.drawRect(band)
+            self._paint_band(painter, to_view, view_point)
+        if self._ink_page == index:
+            kind_color = _qcolor(self._color_for(AnnotKind.INK))
+            pen = QPen(kind_color, max(1.0, self.line_width * z))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            strokes = [*self._ink, *([self._stroke] if self._stroke else [])]
+            for stroke in strokes:
+                path = QPainterPath(view_point(stroke[0]))
+                for pt in stroke[1:]:
+                    path.lineTo(view_point(pt))
+                painter.drawPath(path)
         annot = self._selected_annot
         if annot is not None and annot.page == index:
             pen = QPen(ANNOT_OUTLINE, 1.5, Qt.PenStyle.DashLine)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(to_view(annot.box).adjusted(-2, -2, 2, 2))
+            if annot.kind in RESIZABLE_KINDS and self._drag is None:
+                painter.setPen(QPen(ANNOT_OUTLINE, 1))
+                painter.setBrush(Qt.GlobalColor.white)
+                painter.drawRect(self._handle_rect(annot))
+        drag = self._drag
+        if drag is not None and drag.annot.page == index and drag.now != drag.start:
+            if drag.resize:
+                box = resized(drag.annot.box, *drag.now, drag.annot.kind == AnnotKind.IMAGE)
+            else:
+                dx, dy = drag.now[0] - drag.start[0], drag.now[1] - drag.start[1]
+                b = drag.annot.box
+                box = Box(b.x0 + dx, b.y0 + dy, b.x1 + dx, b.y1 + dy)
+            painter.setPen(QPen(PLACE_BAND, 1.5, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(to_view(box))
+
+    def _paint_band(
+        self,
+        painter: QPainter,
+        to_view: Callable[[Box], QRectF],
+        view_point: Callable[[Point], QPointF],
+    ) -> None:
+        if self._band is None:
+            return
+        _page, x0, y0, x1, y1 = self._band
+        tool = self._tool
+        box = normalized(x0, y0, x1, y1)
+        if tool == Tool.REDACT:
+            painter.setPen(QPen(REDACT_BAND, 1.5, Qt.PenStyle.DashLine))
+            painter.setBrush(REDACT_BAND_FILL)
+            painter.drawRect(to_view(box))
+        elif tool in (Tool.TEXTBOX, Tool.IMAGE):
+            painter.setPen(QPen(PLACE_BAND, 1.5, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(to_view(box))
+        elif tool in _SHAPE_KIND:
+            color = _qcolor(self._color_for(_SHAPE_KIND[tool]))
+            pen = QPen(color, max(1.0, self.line_width * self._zoom))
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if tool == Tool.RECTANGLE:
+                painter.drawRect(to_view(box))
+                return
+            a, b = view_point((x0, y0)), view_point((x1, y1))
+            painter.drawLine(a, b)
+            if tool == Tool.ARROW:
+                angle = math.atan2(b.y() - a.y(), b.x() - a.x())
+                size = max(8.0, self.line_width * self._zoom * 4)
+                head = QPolygonF(
+                    [
+                        b,
+                        QPointF(
+                            b.x() - size * math.cos(angle - 0.45),
+                            b.y() - size * math.sin(angle - 0.45),
+                        ),
+                        QPointF(
+                            b.x() - size * math.cos(angle + 0.45),
+                            b.y() - size * math.sin(angle + 0.45),
+                        ),
+                    ]
+                )
+                painter.setBrush(color)
+                painter.drawPolygon(head)
