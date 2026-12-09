@@ -5,9 +5,20 @@ from __future__ import annotations
 import getpass
 import os
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSettings, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import (
+    QEvent,
+    QPoint,
+    QProcess,
+    QSettings,
+    QSize,
+    QStandardPaths,
+    Qt,
+    QTimer,
+    QUrl,
+)
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -19,7 +30,10 @@ from PySide6.QtGui import (
     QIcon,
     QImageReader,
     QKeySequence,
+    QPainter,
+    QPen,
     QPixmap,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -37,6 +51,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -54,12 +69,14 @@ from peedeef.core.redaction import VerificationReport, find_all, verify
 from peedeef.core.search import SearchResults
 from peedeef.core.session import MAX_ZOOM, MIN_ZOOM, DocumentSession
 from peedeef.engine.base import (
+    OFF,
     Annotation,
     AnnotKind,
     ApplyOptions,
     Box,
     Color,
     EngineError,
+    FieldKind,
     FormField,
     OutlineItem,
     PdfDocument,
@@ -67,8 +84,25 @@ from peedeef.engine.base import (
     Point,
     is_image_file,
 )
+from peedeef.ui.command_bar import (
+    LINE_TOOLS,
+    MODE_ICONS,
+    MODE_TIPS,
+    NARROW_WIDTH,
+    TOOL_MODES,
+    TOOLBAR_STYLE,
+    MarksNotice,
+    Mode,
+    ShortcutsDialog,
+    describe,
+    plain_name,
+    refresh_tooltip,
+    spacer,
+)
 from peedeef.ui.document_tab import DocumentTab
 from peedeef.ui.find_bar import FindBar
+from peedeef.ui.icons import clear_cache as clear_icon_cache
+from peedeef.ui.icons import icon
 from peedeef.ui.page_dialogs import (
     FILES_FILTER,
     CombineDialog,
@@ -83,7 +117,7 @@ from peedeef.ui.page_view import PageView, Tool
 from peedeef.ui.printing import PrintDialog, PrintSettings, make_printer, print_pages
 from peedeef.ui.redaction_dialogs import ApplyDialog, FindMarkDialog, ReportDialog
 from peedeef.ui.settings_dialog import SettingsDialog
-from peedeef.ui.side_panel import SidePanel
+from peedeef.ui.side_panel import PAGE_ROLE, SidePanel
 
 MAX_RECENT_FILES = 10
 EMPTY_MESSAGE = "Open a PDF with File > Open, or drag one here."
@@ -102,6 +136,32 @@ TOOL_HINTS = {
     Tool.IMAGE: "Click to place the picture, or drag a box for it. Esc when done.",
 }
 
+ZOOM_PRESETS = (50, 75, 100, 125, 150, 200, 300)
+TEXT_SIZES = (8, 10, 12, 14, 18, 24, 36)
+LINE_WIDTHS = (0.5, 1.0, 2.0, 3.0, 5.0, 8.0)
+MARKUP_KINDS = (AnnotKind.HIGHLIGHT, AnnotKind.UNDERLINE, AnnotKind.STRIKEOUT)
+MARKUP_ICONS = {
+    AnnotKind.HIGHLIGHT: "highlight",
+    AnnotKind.UNDERLINE: "underline",
+    AnnotKind.STRIKEOUT: "strikeout",
+}
+SHAPE_KINDS = (AnnotKind.RECTANGLE, AnnotKind.LINE, AnnotKind.ARROW, AnnotKind.INK)
+# How menus name each kind of item, as in "Delete Text Box".
+KIND_NAMES = {
+    AnnotKind.HIGHLIGHT: "Highlight",
+    AnnotKind.UNDERLINE: "Underline",
+    AnnotKind.STRIKEOUT: "Strikeout",
+    AnnotKind.NOTE: "Note",
+    AnnotKind.REDACT: "Redaction Mark",
+    AnnotKind.TEXTBOX: "Text Box",
+    AnnotKind.RECTANGLE: "Rectangle",
+    AnnotKind.LINE: "Line",
+    AnnotKind.ARROW: "Arrow",
+    AnnotKind.INK: "Drawing",
+    AnnotKind.IMAGE: "Picture",
+    AnnotKind.OTHER: "Comment",
+}
+
 # Answers from the unsaved-changes prompt.
 SAVE, DISCARD, CANCEL = "save", "discard", "cancel"
 
@@ -109,6 +169,26 @@ SAVE, DISCARD, CANCEL = "save", "discard", "cancel"
 def _swatch(color: Color) -> QIcon:
     pix = QPixmap(14, 14)
     pix.fill(QColor.fromRgbF(*color))
+    return QIcon(pix)
+
+
+def _color_icon(color: Color | None) -> QIcon:
+    """Round swatch for the colour button; a split circle stands for each type's default."""
+    pix = QPixmap(40, 40)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor(128, 128, 128), 2))
+    if color is None:
+        painter.setBrush(QColor("#ffd43b"))
+        painter.drawPie(6, 6, 28, 28, 90 * 16, 180 * 16)
+        painter.setBrush(QColor("#4c8bf5"))
+        painter.drawPie(6, 6, 28, 28, 270 * 16, 180 * 16)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+    else:
+        painter.setBrush(QColor.fromRgbF(*color))
+    painter.drawEllipse(6, 6, 28, 28)
+    painter.end()
     return QIcon(pix)
 
 
@@ -208,6 +288,8 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(True)
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabs.tabBar().customContextMenuRequested.connect(self._show_tab_menu)
 
         empty = QLabel(EMPTY_MESSAGE, self)
         empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -225,6 +307,10 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        self.marks_notice = MarksNotice(self)
+        self.marks_notice.review_requested.connect(lambda: self.set_mode(Mode.REDACT))
+        self.marks_notice.apply_requested.connect(lambda: self.apply_redactions())
+        layout.addWidget(self.marks_notice)
         layout.addWidget(self.find_bar)
         layout.addWidget(self._stack)
         self.setCentralWidget(central)
@@ -239,6 +325,7 @@ class MainWindow(QMainWindow):
         self.side_panel.bookmark_rename_requested.connect(self.rename_bookmark)
         self.side_panel.bookmarks_context_requested.connect(self._show_bookmarks_menu)
         self.side_panel.pages_context_requested.connect(self._show_pages_menu)
+        self.side_panel.comments_context_requested.connect(self._show_comments_menu)
         self.side_panel.delete_pages_requested.connect(self.delete_pages)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_panel)
 
@@ -248,9 +335,15 @@ class MainWindow(QMainWindow):
         self._page_spin.setKeyboardTracking(False)
         self._page_spin.valueChanged.connect(self._on_page_spin)
         self._page_total = QLabel(" of 0 ", self)
-        self._zoom_label = QLabel("100%", self)
+        self._zoom_label = QToolButton(self)
+        self._zoom_label.setObjectName("ZoomButton")
+        self._zoom_label.setText("100%")
+        self._zoom_label.setToolTip("Zoom level. Click for preset sizes.")
+        self._zoom_label.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self._zoom_label.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
         self._build_actions()
+        self._zoom_label.setMenu(self._zoom_menu())
         self._build_menus()
         self._build_toolbar()
         self._update_controls()
@@ -323,7 +416,9 @@ class MainWindow(QMainWindow):
         self.act_move_pages = self._action("&Move Pages...", None, self.move_pages_dialog)
         self.act_extract = self._action("&Extract Pages...", "Ctrl+Shift+E", self.extract_pages)
         self.act_split = self._action("S&plit Document...", None, self.split_document)
-        self.act_add_bookmark = self._action("Add &Bookmark...", "Ctrl+B", self.add_bookmark)
+        self.act_add_bookmark = self._action(
+            "Add &Bookmark...", "Ctrl+B", lambda: self.add_bookmark()
+        )
         self.act_save = self._action("&Save", QKeySequence(std.Save), lambda: self.save())
         self.act_save_as = self._action("Save &As...", "Ctrl+Shift+S", lambda: self.save_as())
         self.act_undo = self._action("&Undo", QKeySequence(std.Undo), self.undo)
@@ -341,7 +436,7 @@ class MainWindow(QMainWindow):
         self.act_note = self._action("Add &Note", "Ctrl+Shift+N", self._toggle_note_mode)
         self.act_note.setCheckable(True)
         self.act_edit_annot = self._action("&Edit Comment...", None, self._edit_selected)
-        self.act_delete_annot = self._action("&Delete Comment", "Delete", self.delete_annotation)
+        self.act_delete_annot = self._action("&Delete", "Delete", self.delete_annotation)
         self.color_menu = QMenu("&Color", self)
         group = QActionGroup(self)
         auto = self.color_menu.addAction("Default for each type")
@@ -355,18 +450,16 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda _c=False, col=color: self.set_color(col))
             group.addAction(act)
         self.act_redact_text = self._action(
-            "Mark &Text for Redaction", "Ctrl+Shift+R", self.mark_text_for_redaction
+            "Mark &Text", "Ctrl+Shift+R", self.mark_text_for_redaction
         )
-        self.act_redact_area = self._action(
-            "Mark &Area for Redaction", "Ctrl+Shift+A", self._toggle_redact_mode
-        )
+        self.act_redact_area = self._action("Mark &Area", "Ctrl+Shift+A", self._toggle_redact_mode)
         self.act_redact_area.setCheckable(True)
         self.act_find_mark = self._action("&Find and Mark...", "Ctrl+Shift+F", self.find_and_mark)
         self.act_apply_redactions = self._action(
             "A&pply Redactions...", None, lambda: self.apply_redactions()
         )
         self.act_last_report = self._action(
-            "Show Last &Verification Report", None, self._show_last_report
+            "Last &Verification Report", None, self._show_last_report
         )
         self.act_select = self._action("&Select and Fill", None, lambda: self.set_tool(Tool.SELECT))
         self.act_text_box = self._tool_button("&Text Box", "Ctrl+Shift+T", Tool.TEXTBOX)
@@ -402,17 +495,19 @@ class MainWindow(QMainWindow):
         self.width_spin.setRange(0.5, 20)
         self.width_spin.setSingleStep(0.5)
         self.width_spin.setDecimals(1)
+        self.width_spin.setPrefix("Width ")
         self.width_spin.setSuffix(" pt")
         self.width_spin.setValue(DEFAULT_LINE_WIDTH)
         self.width_spin.setToolTip("Line width for new shapes and drawings")
         self.width_spin.valueChanged.connect(lambda _v: self._apply_style())
         self.font_spin = QSpinBox(self)
         self.font_spin.setRange(4, 72)
+        self.font_spin.setPrefix("Text ")
         self.font_spin.setSuffix(" pt")
         self.font_spin.setValue(round(DEFAULT_FONT_SIZE))
         self.font_spin.setToolTip("Text size for new text boxes")
         self.font_spin.valueChanged.connect(lambda _v: self._apply_style())
-        self.act_close = self._action("&Close", QKeySequence(std.Close), self.close_document)
+        self.act_close = self._action("&Close Tab", QKeySequence(std.Close), self.close_document)
         self.act_exit = self._action("E&xit", QKeySequence(std.Quit), self.close)
         self.act_copy = self._action("&Copy", QKeySequence(std.Copy), self.copy_selection)
         self.act_select_all = self._action(
@@ -427,6 +522,7 @@ class MainWindow(QMainWindow):
         self.act_next = self._action("&Next Page", "PgDown", self.next_page)
         self.act_first = self._action("&First Page", "Home", lambda: self.go_to_page(0))
         self.act_last = self._action("&Last Page", "End", self.last_page)
+        self.act_go_to_page = self._action("&Go to Page...", "Ctrl+G", self.focus_page_box)
         self.act_zoom_in = self._action("Zoom &In", QKeySequence(std.ZoomIn), self.zoom_in)
         self.act_zoom_out = self._action("Zoom &Out", QKeySequence(std.ZoomOut), self.zoom_out)
         self.act_zoom_100 = self._action("&Actual Size", "Ctrl+0", lambda: self.set_zoom(1.0))
@@ -446,6 +542,107 @@ class MainWindow(QMainWindow):
             self.act_settings.setShortcut(QKeySequence("Ctrl+,"))
         self.act_log_folder = self._action("Open &Log Folder", None, self.open_log_folder)
         self.act_fit_page = self._action("Fit &Page", "Ctrl+1", self.fit_page)
+        self.act_shortcuts = self._action("&Keyboard Shortcuts", "F1", self.show_shortcuts)
+
+        # Work modes: Read shows no tool strip; the others each show one.
+        self.mode_actions: dict[Mode, QAction] = {}
+        modes = QActionGroup(self)
+        modes.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
+        for number, mode in enumerate(Mode, start=1):
+            act = QAction(f"&{mode.value}", self)
+            act.setShortcut(QKeySequence(f"Alt+{number}"))
+            act.setCheckable(True)
+            act.triggered.connect(lambda _c=False, m=mode: self._mode_clicked(m))
+            modes.addAction(act)
+            self.mode_actions[mode] = act
+        self.mode_actions[Mode.READ].setChecked(True)
+        self.act_leave_mode = self._action(
+            "Close Tool Strip", None, lambda: self.set_mode(Mode.READ)
+        )
+
+        # Document tab menu. ``_menu_tab`` is the tab that was right-clicked.
+        self._menu_tab: DocumentTab | None = None
+        self.act_tab_close_others = self._action("Close &Others", None, self._close_other_tabs)
+        self.act_tab_close_all = self._action("Close A&ll", None, self._close_all_tabs)
+        self.act_tab_copy_path = self._action("Copy File &Path", None, self._copy_tab_path)
+        self.act_tab_show_folder = self._action(
+            "Show in File &Explorer", None, self._show_tab_in_folder
+        )
+        self._decorate_actions()
+
+    def _decorate_actions(self) -> None:
+        """Give each action its icon and a tooltip that names its shortcut."""
+        details: list[tuple[QAction, str | None, str]] = [
+            (self.act_open, "open", "Open PDFs or pictures."),
+            (self.act_new, "new", "Start an empty one-page PDF."),
+            (self.act_combine, "combine", "Combine PDFs and pictures into a new PDF."),
+            (self.act_save, "save", "Save changes to this file."),
+            (self.act_save_as, None, "Save to a new file."),
+            (self.act_print, "print", "Print this document."),
+            (self.act_panel, "panel", "Show or hide pages, bookmarks and comments."),
+            (self.act_prev, "prev", "Go to the previous page."),
+            (self.act_next, "next", "Go to the next page."),
+            (self.act_first, "first", "Go to the first page."),
+            (self.act_last, "last", "Go to the last page."),
+            (self.act_go_to_page, None, "Type a page number to jump to."),
+            (self.act_zoom_out, "zoom_out", "Make the page smaller."),
+            (self.act_zoom_in, "zoom_in", "Make the page larger."),
+            (self.act_fit_width, "fit_width", "Fit the page width to the window."),
+            (self.act_fit_page, "fit_page", "Fit the whole page in the window."),
+            (self.act_undo, "undo", "Undo the last change."),
+            (self.act_redo, "redo", "Redo the change you undid."),
+            (self.act_find, "find", "Search the text of this document."),
+            (self.act_copy, "copy", "Copy the selected text."),
+            (self.act_highlight, "highlight", "Highlight the selected text."),
+            (self.act_underline, "underline", "Underline the selected text."),
+            (self.act_strikeout, "strikeout", "Strike out the selected text."),
+            (self.act_note, "note", "Click on the page to place a note."),
+            (self.act_select, "select", "Select text, move and resize items, fill forms."),
+            (self.act_text_box, "text_box", "Click or drag to add a text box."),
+            (self.act_rectangle, "rectangle", "Drag to draw a rectangle."),
+            (self.act_line, "line", "Drag to draw a line."),
+            (self.act_arrow, "arrow", "Drag to draw an arrow."),
+            (self.act_ink, "draw", "Draw freehand with the mouse."),
+            (self.act_image, "picture", "Choose a picture, then click to place it."),
+            (self.act_redact_text, "mark_text", "Mark the selected text for redaction."),
+            (self.act_redact_area, "mark_area", "Drag boxes over areas to redact."),
+            (self.act_find_mark, "find_mark", "Find words or patterns and mark every match."),
+            (
+                self.act_apply_redactions,
+                "apply",
+                "Permanently remove everything under the marks.",
+            ),
+            (self.act_last_report, "report", "Show the check of the last saved redaction."),
+            (self.act_rotate_left, "rotate_left", "Turn the selected pages left."),
+            (self.act_rotate_right, "rotate_right", "Turn the selected pages right."),
+            (self.act_insert_blank, "insert_blank", "Add a blank page after the selection."),
+            (self.act_insert_file, "insert_file", "Insert pages from PDFs or pictures."),
+            (self.act_move_pages, "move_pages", "Move pages to a new position."),
+            (self.act_extract, "extract", "Copy pages into a new document."),
+            (self.act_split, "split", "Split this document into several files."),
+            (self.act_add_bookmark, "bookmark", "Bookmark the current spot."),
+            (self.act_delete_pages, "delete", "Delete the selected pages."),
+            (self.act_delete_annot, "delete", "Delete the selected item."),
+            (self.act_leave_mode, "close", "Hide this strip and go back to Read mode."),
+            (self.act_settings, "settings", "Change PeeDeeF's settings."),
+            (self.act_shortcuts, "keyboard", "List every keyboard shortcut."),
+        ]
+        for mode, act in self.mode_actions.items():
+            details.append((act, MODE_ICONS[mode], MODE_TIPS[mode]))
+        for action, icon_name, tip in details:
+            describe(action, icon_name, tip)
+        self.act_apply_redactions.setIconText("Apply Redactions")
+        self.color_menu.menuAction().setToolTip("Color for new comments and shapes")
+        self._update_color_icon()
+
+    def _refresh_icons(self) -> None:
+        """Draw every icon again in the current theme's colours."""
+        clear_icon_cache()
+        for action in self.findChildren(QAction):
+            name = action.property("icon_name")
+            if name:
+                action.setIcon(icon(str(name)))
+        self._update_color_icon()
 
     def _build_menus(self) -> None:
         bar = self.menuBar()
@@ -454,19 +651,21 @@ class MainWindow(QMainWindow):
         self.recent_menu = QMenu("Open &Recent", self)
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         file_menu.addMenu(self.recent_menu)
+        file_menu.addSeparator()
         file_menu.addActions([self.act_save, self.act_save_as])
         file_menu.addSeparator()
         file_menu.addAction(self.act_print)
         file_menu.addSeparator()
         file_menu.addAction(self.act_settings)
         file_menu.addSeparator()
-        file_menu.addAction(self.act_close)
-        file_menu.addAction(self.act_exit)
+        file_menu.addActions([self.act_close, self.act_exit])
 
         edit_menu = bar.addMenu("&Edit")
         edit_menu.addActions([self.act_undo, self.act_redo])
         edit_menu.addSeparator()
         edit_menu.addActions([self.act_copy, self.act_select_all])
+        edit_menu.addSeparator()
+        edit_menu.addAction(self.act_delete_annot)
         edit_menu.addSeparator()
         edit_menu.addActions([self.act_find, self.act_find_next, self.act_find_prev])
 
@@ -481,20 +680,25 @@ class MainWindow(QMainWindow):
             ]
         )
         view_menu.addSeparator()
-        view_menu.addAction(self.act_highlight_fields)
-        view_menu.addAction(self.act_panel)
+        go_menu = view_menu.addMenu("&Go To")
+        go_menu.addActions([self.act_first, self.act_prev, self.act_next, self.act_last])
+        go_menu.addSeparator()
+        go_menu.addAction(self.act_go_to_page)
+        view_menu.addSeparator()
+        view_menu.addActions([self.act_panel, self.act_highlight_fields])
+        view_menu.addSeparator()
+        view_menu.addActions([self.act_next_tab, self.act_prev_tab])
 
-        pages_menu = bar.addMenu("&Pages")
-        self._add_page_actions(pages_menu)
-
-        comment_menu = bar.addMenu("&Comment")
-        comment_menu.addActions([self.act_highlight, self.act_underline, self.act_strikeout])
-        comment_menu.addAction(self.act_note)
-        comment_menu.addMenu(self.color_menu)
+        tools_menu = bar.addMenu("&Tools")
+        tools_menu.addActions(list(self.mode_actions.values()))
+        tools_menu.addSeparator()
+        comment_menu = tools_menu.addMenu("&Comment")
+        comment_menu.addActions(
+            [self.act_highlight, self.act_underline, self.act_strikeout, self.act_note]
+        )
         comment_menu.addSeparator()
-        comment_menu.addActions([self.act_edit_annot, self.act_delete_annot])
-
-        add_menu = bar.addMenu("&Add")
+        comment_menu.addMenu(self.color_menu)
+        add_menu = tools_menu.addMenu("&Add")
         add_menu.addAction(self.act_select)
         add_menu.addSeparator()
         add_menu.addActions(
@@ -507,30 +711,43 @@ class MainWindow(QMainWindow):
                 self.act_image,
             ]
         )
-
-        redact_menu = bar.addMenu("&Redact")
+        redact_menu = tools_menu.addMenu("&Redact")
         redact_menu.addActions([self.act_redact_text, self.act_redact_area, self.act_find_mark])
         redact_menu.addSeparator()
         redact_menu.addAction(self.act_apply_redactions)
         redact_menu.addSeparator()
         redact_menu.addAction(self.act_last_report)
-
-        go_menu = bar.addMenu("&Go")
-        go_menu.addActions([self.act_first, self.act_prev, self.act_next, self.act_last])
-        go_menu.addSeparator()
-        go_menu.addActions([self.act_next_tab, self.act_prev_tab])
+        pages_menu = tools_menu.addMenu("&Pages")
+        self._add_page_actions(pages_menu)
 
         help_menu = bar.addMenu("&Help")
+        help_menu.addAction(self.act_shortcuts)
+        help_menu.addSeparator()
         help_menu.addAction(self.act_log_folder)
         help_menu.addSeparator()
         help_menu.addAction(self.act_about)
 
+        # Keep every shortcut working whether or not its strip or menu is showing.
+        self.addActions([a for a in self.findChildren(QAction) if not a.shortcut().isEmpty()])
+
+    def _new_bar(self, title: str, name: str) -> QToolBar:
+        bar = QToolBar(title, self)
+        bar.setObjectName(name)
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        bar.setIconSize(QSize(20, 20))
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        return bar
+
     def _build_toolbar(self) -> None:
-        tb = QToolBar("Main", self)
-        tb.setObjectName("MainToolbar")
-        tb.setMovable(False)
-        tb.addAction(self.act_open)
-        tb.addAction(self.act_save)
+        self.setStyleSheet(TOOLBAR_STYLE)
+        self._mode = Mode.READ
+        self._wide_bar_width: int | None = None  # main row width with words on the modes
+        tb = self._new_bar("Main", "MainToolbar")
+        self.main_bar = tb
+        tb.addActions([self.act_open, self.act_save, self.act_print])
+        tb.addSeparator()
         tb.addAction(self.act_panel)
         tb.addSeparator()
         tb.addAction(self.act_prev)
@@ -540,29 +757,34 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.act_zoom_out)
         tb.addWidget(self._zoom_label)
-        tb.addAction(self.act_zoom_in)
-        tb.addAction(self.act_fit_width)
+        tb.addActions([self.act_zoom_in, self.act_fit_width])
         tb.addSeparator()
+        tb.addActions([self.act_undo, self.act_redo])
+        tb.addSeparator()
+        self._mode_buttons: list[QToolButton] = []
+        for mode, act in self.mode_actions.items():
+            tb.addAction(act)
+            button = tb.widgetForAction(act)
+            if isinstance(button, QToolButton):
+                button.setProperty("mode", True)
+                button.setProperty("first", mode == Mode.READ)
+                button.setProperty("last", mode == Mode.PAGES)
+                self._mode_buttons.append(button)
+        tb.addWidget(spacer())
         tb.addAction(self.act_find)
         self.addToolBar(tb)
-
-        cb = QToolBar("Comment", self)
-        cb.setObjectName("CommentToolbar")
-        cb.setMovable(False)
-        cb.addActions([self.act_highlight, self.act_underline, self.act_strikeout, self.act_note])
-        color_action = self.color_menu.menuAction()
-        cb.addAction(color_action)
-        cb.addSeparator()
-        cb.addActions([self.act_undo, self.act_redo])
-        self.addToolBar(cb)
-
         self.addToolBarBreak()
-        ab = QToolBar("Add", self)
-        ab.setObjectName("AddToolbar")
-        ab.setMovable(False)
-        self.act_select.setIconText("Select")
-        self.act_text_box.setIconText("Text Box")
-        self.act_image.setIconText("Picture")
+
+        color = self.color_menu.menuAction()
+        self._strips: dict[Mode, QToolBar] = {}
+
+        cb = self._new_bar("Comment", "ModeStrip")
+        cb.addActions([self.act_highlight, self.act_underline, self.act_strikeout, self.act_note])
+        cb.addSeparator()
+        cb.addAction(color)
+        self._strips[Mode.COMMENT] = cb
+
+        ab = self._new_bar("Add", "ModeStrip")
         ab.addActions(
             [
                 self.act_select,
@@ -574,45 +796,49 @@ class MainWindow(QMainWindow):
                 self.act_image,
             ]
         )
-        ab.addWidget(QLabel(" Width ", self))
-        ab.addWidget(self.width_spin)
-        ab.addWidget(QLabel(" Text ", self))
-        ab.addWidget(self.font_spin)
-        self.addToolBar(ab)
+        ab.addSeparator()
+        ab.addAction(color)
+        ab.addSeparator()
+        self._width_item = ab.addWidget(self.width_spin)
+        self._font_item = ab.addWidget(self.font_spin)
+        self._strips[Mode.ADD] = ab
 
-        rb = QToolBar("Redact", self)
-        rb.setObjectName("RedactToolbar")
-        rb.setMovable(False)
-        self.act_redact_text.setIconText("Redact Text")
-        self.act_redact_area.setIconText("Redact Area")
-        self.act_find_mark.setIconText("Find && Redact")
-        self.act_apply_redactions.setIconText("Apply Redactions")
-        rb.addActions(
-            [
-                self.act_redact_text,
-                self.act_redact_area,
-                self.act_find_mark,
-                self.act_apply_redactions,
-            ]
-        )
-        self.addToolBar(rb)
+        rb = self._new_bar("Redact", "RedactStrip")
+        label = QLabel("Redacting", rb)
+        label.setObjectName("RedactLabel")
+        rb.addWidget(label)
+        rb.addActions([self.act_redact_text, self.act_redact_area, self.act_find_mark])
+        rb.addSeparator()
+        rb.addAction(self.act_apply_redactions)
+        apply_button = rb.widgetForAction(self.act_apply_redactions)
+        if isinstance(apply_button, QToolButton):
+            apply_button.setObjectName("ApplyButton")
+            apply_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        rb.addAction(self.act_last_report)
+        self._strips[Mode.REDACT] = rb
 
-        pb = QToolBar("Pages", self)
-        pb.setObjectName("PagesToolbar")
-        pb.setMovable(False)
-        self.act_delete_pages.setIconText("Delete Pages")
-        self.act_insert_file.setIconText("Insert Pages")
-        self.act_extract.setIconText("Extract")
-        pb.addActions(
-            [
-                self.act_rotate_left,
-                self.act_rotate_right,
-                self.act_delete_pages,
-                self.act_insert_file,
-                self.act_extract,
-            ]
-        )
-        self.addToolBar(pb)
+        pb = self._new_bar("Pages", "ModeStrip")
+        pb.addActions([self.act_rotate_left, self.act_rotate_right])
+        pb.addSeparator()
+        pb.addActions([self.act_insert_blank, self.act_insert_file])
+        pb.addSeparator()
+        pb.addActions([self.act_move_pages, self.act_extract, self.act_split])
+        pb.addSeparator()
+        pb.addAction(self.act_add_bookmark)
+        pb.addSeparator()
+        pb.addAction(self.act_delete_pages)
+        self._strips[Mode.PAGES] = pb
+
+        for bar in self._strips.values():
+            bar.addWidget(spacer())
+            bar.addAction(self.act_leave_mode)
+            button = bar.widgetForAction(color)
+            if isinstance(button, QToolButton):
+                button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            self.addToolBar(bar)
+            bar.hide()
+        self._sync_strip_widgets(Tool.SELECT)
+        self._apply_mode_style()
 
     def _add_page_actions(self, menu: QMenu) -> None:
         menu.addActions([self.act_rotate_left, self.act_rotate_right])
@@ -620,16 +846,122 @@ class MainWindow(QMainWindow):
         menu.addActions([self.act_insert_blank, self.act_insert_file])
         menu.addActions([self.act_move_pages, self.act_extract, self.act_split])
         menu.addSeparator()
-        menu.addAction(self.act_delete_pages)
-        menu.addSeparator()
         menu.addAction(self.act_add_bookmark)
+        menu.addSeparator()
+        menu.addAction(self.act_delete_pages)
 
-    def _show_pages_menu(self, global_pos: QPoint) -> None:
-        if self.current_tab is None:
-            return
+    def _zoom_menu(self) -> QMenu:
         menu = QMenu(self)
-        self._add_page_actions(menu)
-        menu.exec(global_pos)
+        for percent in ZOOM_PRESETS:
+            menu.addAction(f"{percent}%", partial(self.set_zoom, percent / 100))
+        menu.addSeparator()
+        menu.addActions([self.act_fit_width, self.act_fit_page])
+        return menu
+
+    # ----- work modes ---------------------------------------------------------------
+
+    @property
+    def mode(self) -> Mode:
+        """The work mode whose tool strip is showing (Read shows none)."""
+        return self._mode
+
+    def set_mode(self, mode: Mode) -> None:
+        """Show ``mode``'s tool strip and go back to Select if the tool belongs elsewhere."""
+        self._show_mode(mode)
+        view = self.page_view
+        if view is not None and TOOL_MODES.get(view.tool, mode) != mode:
+            self.set_tool(Tool.SELECT)
+        if mode == Mode.PAGES:
+            self.side_panel.show()
+            self.side_panel.tab_widget.setCurrentWidget(self.side_panel.thumbs)
+
+    def _show_mode(self, mode: Mode) -> None:
+        self._mode = mode
+        for each, bar in self._strips.items():
+            bar.setVisible(each == mode)
+        for each, act in self.mode_actions.items():
+            act.setChecked(each == mode)
+
+    def _mode_clicked(self, mode: Mode) -> None:
+        """A mode button was clicked: switch to it, or back to Read if it was already on."""
+        self.set_mode(mode if self.mode_actions[mode].isChecked() else Mode.READ)
+
+    def _apply_mode_style(self) -> None:
+        """Words on the mode buttons, or icons only when the window is too narrow for them."""
+        if self._wide_bar_width is None:
+            self._set_mode_buttons(narrow=False)
+            self._wide_bar_width = self.main_bar.sizeHint().width()
+        narrow = self.width() < max(NARROW_WIDTH, self._wide_bar_width + 8)
+        self._set_mode_buttons(narrow=narrow)
+
+    def _set_mode_buttons(self, *, narrow: bool) -> None:
+        style = (
+            Qt.ToolButtonStyle.ToolButtonIconOnly
+            if narrow
+            else Qt.ToolButtonStyle.ToolButtonTextOnly
+        )
+        for button in self._mode_buttons:
+            if button.property("narrow") != narrow:
+                button.setProperty("narrow", narrow)
+                button.style().unpolish(button)
+                button.style().polish(button)
+            button.setToolButtonStyle(style)
+
+    def _sync_strip_widgets(self, tool: Tool) -> None:
+        """Show the line width box for shape tools and the text size box for text boxes."""
+        self._width_item.setVisible(tool in LINE_TOOLS)
+        self._font_item.setVisible(tool == Tool.TEXTBOX)
+
+    def _update_color_icon(self) -> None:
+        self.color_menu.menuAction().setIcon(_color_icon(self._color))
+
+    def focus_page_box(self) -> None:
+        """Put the cursor in the page number box so a number can be typed."""
+        self._page_spin.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._page_spin.selectAll()
+
+    def show_shortcuts(self) -> None:
+        """List every command that has a keyboard shortcut."""
+        ShortcutsDialog(self.shortcut_rows(), self).exec()
+
+    def shortcut_rows(self) -> list[tuple[str, str, str]]:
+        """(menu, command, keys) for every menu command with a shortcut, in menu order."""
+        rows: list[tuple[str, str, str]] = []
+        seen: set[int] = set()
+
+        def walk(menu: QMenu, path: str) -> None:
+            for action in menu.actions():
+                sub = action.menu()
+                if isinstance(sub, QMenu):
+                    walk(sub, f"{path} > {plain_name(action)}")
+                    continue
+                keys = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+                if keys and id(action) not in seen:
+                    seen.add(id(action))
+                    rows.append((path, plain_name(action).removesuffix("..."), keys))
+
+        for top in self.menuBar().actions():
+            sub = top.menu()
+            if isinstance(sub, QMenu):
+                walk(sub, plain_name(top))
+        return rows
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 (Qt name)
+        """Switch the mode buttons between words and icons as the window width changes."""
+        super().resizeEvent(event)
+        if hasattr(self, "_mode_buttons"):
+            self._apply_mode_style()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 (Qt name)
+        """Redraw the icons when Windows switches between light and dark."""
+        super().changeEvent(event)
+        if not hasattr(self, "_mode_buttons"):
+            return
+        if event.type() in (QEvent.Type.ApplicationPaletteChange, QEvent.Type.PaletteChange):
+            self._refresh_icons()
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._wide_bar_width = None
+            self._apply_mode_style()
 
     # ----- opening and closing ------------------------------------------------------
 
@@ -798,6 +1130,7 @@ class MainWindow(QMainWindow):
         else:
             self.setWindowTitle(APP_NAME)
         self._update_controls()
+        self._refresh_marks_notice()
 
     # ----- recent files ------------------------------------------------------------
 
@@ -989,6 +1322,7 @@ class MainWindow(QMainWindow):
         """Colour for new markups, notes and content; ``None`` uses each type's default."""
         self._color = color
         self._apply_style()
+        self._update_color_icon()
 
     def markup(self, kind: AnnotKind) -> None:
         """Highlight, underline or strike out the selected text."""
@@ -1021,11 +1355,14 @@ class MainWindow(QMainWindow):
             tool = Tool.SELECT
         tab.page_view.set_tool(tool)
         self._sync_tool_actions(tab.page_view.tool)
+        mode = TOOL_MODES.get(tab.page_view.tool)
+        if mode is not None and mode != self._mode:
+            self._show_mode(mode)
         if tool == Tool.NOTE:
             self.statusBar().showMessage("Click on the page where the note should go.", 5000)
         elif tool == Tool.REDACT:
             self.statusBar().showMessage(
-                "Drag a box over each area to redact. Click Redact Area again when done.", 8000
+                "Drag a box over each area to redact. Press Esc when done.", 8000
             )
         elif tool in TOOL_HINTS:
             self.statusBar().showMessage(TOOL_HINTS[tool], 8000)
@@ -1042,6 +1379,7 @@ class MainWindow(QMainWindow):
     def _sync_tool_actions(self, tool: Tool) -> None:
         for each, act in self._tool_actions.items():
             act.setChecked(each == tool)
+        self._sync_strip_widgets(tool)
 
     def _load_image(self) -> bool:
         """Ask for a picture to place. Return False if none was chosen or it cannot be read."""
@@ -1264,6 +1602,7 @@ class MainWindow(QMainWindow):
 
     def mark_text_for_redaction(self) -> None:
         """Mark the selected text for redaction."""
+        self._show_mode(Mode.REDACT)
         tab = self.current_tab
         if tab is None or tab.page_view.selection is None:
             self.statusBar().showMessage("Select some text first.", 3000)
@@ -1299,6 +1638,7 @@ class MainWindow(QMainWindow):
 
     def find_and_mark(self) -> int:
         """Find words, phrases and patterns, and mark every match. Return the match count."""
+        self._show_mode(Mode.REDACT)
         tab = self.current_tab
         if tab is None:
             return 0
@@ -1378,31 +1718,420 @@ class MainWindow(QMainWindow):
             tab.thumbnails.pop(page, None)
         self._refresh_titles()
         self._update_controls()
+        self._refresh_marks_notice()
+
+    def _refresh_marks_notice(self) -> None:
+        """Show how many redaction marks in the active document are not applied yet."""
+        tab = self.current_tab
+        try:
+            count = len(tab.session.document.redaction_marks()) if tab is not None else 0
+        except EngineError:
+            count = 0
+        self.marks_notice.set_count(count)
+
+    # ----- right-click menus ------------------------------------------------------------
+    #
+    # Each menu acts on what was clicked and says so in its labels. Common actions come
+    # first, groups are split by separators, anything destructive comes last, and items
+    # that cannot apply are left out. Redaction items show only in Redact mode or on a mark.
 
     def _show_context_menu(self, global_pos: QPoint) -> None:
+        menu = self.page_menu()
+        if menu.actions():
+            menu.exec(global_pos)
+
+    def _item(
+        self,
+        menu: QMenu,
+        text: str,
+        slot: Callable[[], object],
+        icon_name: str | None = None,
+        keys: QAction | None = None,
+    ) -> QAction:
+        """Add a menu line; ``keys`` borrows another action's shortcut as a hint."""
+        if keys is not None and not keys.shortcut().isEmpty():
+            text += "\t" + keys.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        act = menu.addAction(text)
+        act.triggered.connect(slot)
+        if icon_name:
+            act.setIcon(icon(icon_name))
+        return act
+
+    def page_menu(self) -> QMenu:
+        """Right-click menu for the page, built for what is under the pointer."""
         menu = QMenu(self)
-        selected = self._selected_annotation()
-        if selected is not None:
-            menu.addAction(self.act_edit_annot)
-            colors = menu.addMenu("Color")
-            for name, color in PALETTE.items():
-                colors.addAction(
-                    _swatch(color), name, lambda col=color: self.recolor_annotation(col)
-                )
+        view = self.page_view
+        if view is None:
+            return menu
+        self._update_controls()  # shared actions take their names and state from the click
+        annot = view.selected_annotation
+        field = view.context_field
+        if annot is not None:
+            self._fill_annotation_menu(menu, annot)
+        elif field is not None and not field.read_only:
+            self._fill_field_menu(menu, field)
+        elif view.has_selection():
+            self._fill_selection_menu(menu, view)
+        else:
+            self._fill_page_menu(menu, view.context_point)
+        return menu
+
+    def _fill_selection_menu(self, menu: QMenu, view: PageView) -> None:
+        menu.addAction(self.act_copy)
+        menu.addSeparator()
+        menu.addActions([self.act_highlight, self.act_underline, self.act_strikeout])
+        self._item(menu, "Add Note to Selection...", self.note_on_selection, "note")
+        words = " ".join(view.selected_text().split()).strip(".,;:!?\"'()[]")
+        if 0 < len(words) <= 40:
             menu.addSeparator()
-            menu.addAction(self.act_delete_annot)
-        elif self.page_view is not None and self.page_view.has_selection():
-            menu.addActions([self.act_copy])
-            menu.addSeparator()
-            menu.addActions([self.act_highlight, self.act_underline, self.act_strikeout])
+            label = words.replace("&", "&&")
+            self._item(menu, f'Find "{label}"', lambda: self.find_text(words), "find")
+        if self._mode == Mode.REDACT:
             menu.addSeparator()
             menu.addAction(self.act_redact_text)
+
+    def _fill_page_menu(self, menu: QMenu, point: tuple[int, float, float] | None) -> None:
+        if self._mode == Mode.REDACT:
+            menu.addActions([self.act_redact_area, self.act_find_mark])
+            menu.addSeparator()
+            menu.addAction(self.act_apply_redactions)
+            return
+        if point is not None:
+            page, x, y = point
+            self._item(menu, "Add Note Here...", lambda: self._place_note(page, x, y), "note")
+            self._item(menu, "Add Text Box Here", lambda: self.text_box_at(page, x, y), "text_box")
+            menu.addSeparator()
+        menu.addAction(self.act_select_all)
+        if point is not None:
+            page = point[0]
+            menu.addSeparator()
+            rotate = menu.addMenu("Rotate This Page")
+            self._item(rotate, "Left", lambda: self.rotate_pages(-90, [page]), "rotate_left")
+            self._item(rotate, "Right", lambda: self.rotate_pages(90, [page]), "rotate_right")
+            self._item(
+                menu, "Add Bookmark for This Page...", lambda: self.add_bookmark(page), "bookmark"
+            )
+        menu.addSeparator()
+        menu.addActions([self.act_fit_width, self.act_fit_page])
+
+    def _fill_annotation_menu(self, menu: QMenu, annot: Annotation) -> None:
+        kind = annot.kind
+        if kind == AnnotKind.REDACT:
+            self._item(menu, "Remove Mark", self.delete_annotation, "close", self.act_delete_annot)
+            menu.addSeparator()
+            menu.addAction(self.act_apply_redactions)
+            return
+        if kind == AnnotKind.TEXTBOX:
+            self._item(menu, "Edit Text", self._edit_selected, "text_box")
+        elif kind not in (AnnotKind.IMAGE, *SHAPE_KINDS):
+            self._item(menu, "Open Note...", self._edit_selected, "note")
+        if kind != AnnotKind.IMAGE:
+            if kind == AnnotKind.TEXTBOX:
+                sizes = menu.addMenu("Text Size")
+                for size in TEXT_SIZES:
+                    act = self._item(sizes, f"{size} pt", partial(self.set_text_size, size))
+                    act.setCheckable(True)
+                    act.setChecked(round(annot.font_size) == size)
+            colors = menu.addMenu("Color")
+            for color_name, color in PALETTE.items():
+                act = colors.addAction(_swatch(color), color_name)
+                act.triggered.connect(lambda _c=False, col=color: self.recolor_annotation(col))
+            if kind in SHAPE_KINDS:
+                widths = menu.addMenu("Line Width")
+                for width in LINE_WIDTHS:
+                    act = self._item(widths, f"{width:g} pt", partial(self.set_line_width, width))
+                    act.setCheckable(True)
+                    act.setChecked(abs(annot.line_width - width) < 0.05)
+            if kind in MARKUP_KINDS:
+                change = menu.addMenu("Change To")
+                for other in MARKUP_KINDS:
+                    if other != kind:
+                        self._item(
+                            change,
+                            KIND_NAMES[other],
+                            partial(self.change_markup, other),
+                            MARKUP_ICONS[other],
+                        )
+                menu.addSeparator()
+                self._item(menu, "Copy Marked Text", self.copy_marked_text, "copy")
+        menu.addSeparator()
+        menu.addAction(self.act_delete_annot)
+
+    def _fill_field_menu(self, menu: QMenu, field: FormField) -> None:
+        empty = field.value in ("", OFF)
+        clear = self._item(menu, "Clear Field", lambda: self.clear_field(field), "close")
+        clear.setEnabled(not empty)
+        copy = self._item(menu, "Copy Value", lambda: self.copy_field_value(field), "copy")
+        copy.setEnabled(not empty)
+        menu.addSeparator()
+        menu.addAction(self.act_highlight_fields)
+
+    def _show_pages_menu(self, global_pos: QPoint) -> None:
+        menu = self.pages_menu()
+        if menu.actions():
+            menu.exec(global_pos)
+
+    def pages_menu(self) -> QMenu:
+        """Right-click menu for the thumbnails; it acts on the selected pages."""
+        menu = QMenu(self)
+        tab = self.current_tab
+        if tab is None:
+            return menu
+        pages = self._target_pages(tab)
+        count = len(pages)
+        what = "Page" if count == 1 else f"{count} Pages"
+        self._item(
+            menu,
+            f"Rotate {what} Left",
+            lambda: self.rotate_pages(-90),
+            "rotate_left",
+            self.act_rotate_left,
+        )
+        self._item(
+            menu,
+            f"Rotate {what} Right",
+            lambda: self.rotate_pages(90),
+            "rotate_right",
+            self.act_rotate_right,
+        )
+        menu.addSeparator()
+        self._item(menu, "Insert Blank Page After", self.insert_blank_page, "insert_blank")
+        self._item(
+            menu,
+            "Insert Pages from File...",
+            lambda: self.insert_from_files(),
+            "insert_file",
+            self.act_insert_file,
+        )
+        menu.addSeparator()
+        self._item(menu, f"Extract {what}...", self.extract_pages, "extract", self.act_extract)
+        if count == 1:
+            self._item(
+                menu,
+                "Add Bookmark for This Page...",
+                lambda: self.add_bookmark(pages[0]),
+                "bookmark",
+            )
+        menu.addSeparator()
+        self._item(menu, f"Delete {what}...", self.delete_pages, "delete", self.act_delete_pages)
+        return menu
+
+    def _show_bookmarks_menu(self, global_pos: QPoint) -> None:
+        tree = self.side_panel.bookmarks
+        item = tree.itemAt(tree.viewport().mapFromGlobal(global_pos))
+        if item is not None:
+            tree.setCurrentItem(item)
+        menu = self.bookmarks_menu(item)
+        if menu.actions():
+            menu.exec(global_pos)
+
+    def bookmarks_menu(self, item: QTreeWidgetItem | None) -> QMenu:
+        """Right-click menu for the bookmarks list; ``item`` is the bookmark clicked, if any."""
+        menu = QMenu(self)
+        if self.current_tab is None:
+            return menu
+        tree = self.side_panel.bookmarks
+        add_text = "Add Bookmark for Current Page..."
+        if item is None:
+            self._item(
+                menu, add_text, lambda: self.add_bookmark(), "bookmark", self.act_add_bookmark
+            )
+            return menu
+        self._item(menu, "Go To", lambda: self.side_panel.go_to_bookmark(item), "next")
+        menu.addSeparator()
+        self._item(menu, "Rename...\tF2", lambda: self.rename_bookmark(item))
+        self._item(menu, add_text, lambda: self.add_bookmark(), "bookmark", self.act_add_bookmark)
+        menu.addSeparator()
+        move = menu.addMenu("Move")
+        self._item(move, "Up\tAlt+Up", lambda: tree.shift(item, -1))
+        self._item(move, "Down\tAlt+Down", lambda: tree.shift(item, 1))
+        self._item(move, "Nest Under Bookmark Above\tAlt+Right", lambda: tree.indent(item))
+        self._item(move, "Move Out a Level\tAlt+Left", lambda: tree.outdent(item))
+        menu.addSeparator()
+        self._item(menu, "Delete Bookmark\tDel", lambda: tree.remove(item), "delete")
+        return menu
+
+    def _show_comments_menu(self, global_pos: QPoint) -> None:
+        tree = self.side_panel.comments
+        item = tree.itemAt(tree.viewport().mapFromGlobal(global_pos))
+        annot = item.data(0, PAGE_ROLE) if item is not None else None
+        if item is None or not isinstance(annot, Annotation):
+            return
+        tree.setCurrentItem(item)
+        menu = self.comments_menu(annot)
+        if menu.actions():
+            menu.exec(global_pos)
+
+    def comments_menu(self, annot: Annotation) -> QMenu:
+        """Right-click menu for one entry of the comments list."""
+        menu = QMenu(self)
+        if self.current_tab is None:
+            return menu
+        self._reveal_annotation(annot)
+        self._item(menu, "Go To", lambda: self._reveal_annotation(annot), "next")
+        if annot.kind == AnnotKind.TEXTBOX:
+            self._item(menu, "Edit Text", self._edit_selected, "text_box")
+        elif annot.kind not in (AnnotKind.IMAGE, AnnotKind.REDACT, *SHAPE_KINDS):
+            self._item(menu, "Open Note...", self._edit_selected, "note")
+        if annot.kind not in (AnnotKind.IMAGE, AnnotKind.REDACT):
+            colors = menu.addMenu("Color")
+            for color_name, color in PALETTE.items():
+                act = colors.addAction(_swatch(color), color_name)
+                act.triggered.connect(lambda _c=False, col=color: self.recolor_annotation(col))
+        menu.addSeparator()
+        label = "Remove Mark" if annot.kind == AnnotKind.REDACT else "Delete"
+        self._item(menu, label, self.delete_annotation, "delete")
+        return menu
+
+    def _show_tab_menu(self, pos: QPoint) -> None:
+        bar = self.tabs.tabBar()
+        index = bar.tabAt(pos)
+        if index < 0:
+            return
+        self.tabs.setCurrentIndex(index)
+        self.tab_menu().exec(bar.mapToGlobal(pos))
+
+    def tab_menu(self) -> QMenu:
+        """Right-click menu for a document tab (the tab is made current first)."""
+        menu = QMenu(self)
+        tab = self.current_tab
+        if tab is None:
+            return menu
+        menu.addActions([self.act_save, self.act_save_as])
+        menu.addSeparator()
+        has_path = tab.session.document.path is not None
+        self.act_tab_copy_path.setEnabled(has_path)
+        self.act_tab_show_folder.setEnabled(has_path)
+        menu.addActions([self.act_tab_copy_path, self.act_tab_show_folder])
+        menu.addSeparator()
+        self.act_tab_close_others.setEnabled(self.tabs.count() > 1)
+        menu.addActions([self.act_close, self.act_tab_close_others, self.act_tab_close_all])
+        return menu
+
+    def _close_other_tabs(self) -> None:
+        keep = self.current_tab
+        for index in reversed(range(self.tabs.count())):
+            if self.tabs.widget(index) is not keep and not self.close_tab(index):
+                return
+        if keep is not None:
+            self.tabs.setCurrentWidget(keep)
+
+    def _close_all_tabs(self) -> None:
+        while self.tabs.count():
+            if not self.close_tab(self.tabs.count() - 1):
+                return
+
+    def _copy_tab_path(self) -> None:
+        tab = self.current_tab
+        path = tab.session.document.path if tab is not None else None
+        if path is not None:
+            QApplication.clipboard().setText(str(path))
+            self.statusBar().showMessage(f"Copied {path}", 3000)
+
+    def _show_tab_in_folder(self) -> None:
+        tab = self.current_tab
+        path = tab.session.document.path if tab is not None else None
+        if path is None:
+            return
+        if os.name == "nt":
+            QProcess.startDetached("explorer.exe", [f"/select,{os.path.normpath(path)}"])
         else:
-            menu.addAction(self.act_note)
-            menu.addAction(self.act_text_box)
-            menu.addAction(self.act_redact_area)
-            menu.addAction(self.act_select_all)
-        menu.exec(global_pos)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+    # ----- actions offered by the right-click menus -----------------------------------------
+
+    def note_on_selection(self) -> None:
+        """Highlight the selected text with a note attached."""
+        tab = self.current_tab
+        if tab is None or tab.page_view.selection is None:
+            return
+        text = self.prompt_text("Add Note to Selection", "")
+        if not text:
+            return
+        try:
+            pages = tab.session.editor.markup_selection(
+                tab.page_view.selection,
+                tab.page_view.words,
+                AnnotKind.HIGHLIGHT,
+                self._color,
+                contents=text,
+            )
+        except EngineError as exc:
+            self.statusBar().showMessage(str(exc), 6000)
+            return
+        tab.page_view.clear_selection()
+        self._after_edit(tab, set(pages))
+
+    def find_text(self, term: str) -> None:
+        """Open the find bar with ``term`` and go to the first match."""
+        self.find_bar.open_bar(term)
+        self._find(term, forward=True)
+
+    def text_box_at(self, page: int, x: float, y: float) -> None:
+        """Start a new text box at a spot on the page (from the right-click menu)."""
+        view = self.page_view
+        if view is not None:
+            self.set_tool(Tool.SELECT)
+            view.start_text_box(page, x, y)
+
+    def _restyle(self, action: Callable[[Annotation], object]) -> None:
+        tab, annot = self.current_tab, self._selected_annotation()
+        if tab is None or annot is None:
+            return
+        try:
+            result = action(annot)
+        except EngineError as exc:
+            self.statusBar().showMessage(str(exc), 6000)
+            return
+        self._after_edit(tab, {annot.page})
+        if isinstance(result, int):
+            self._select_new(tab, annot.page, result)
+
+    def set_text_size(self, size: float) -> None:
+        """Change the text size of the selected text box."""
+        tab = self.current_tab
+        if tab is not None:
+            self._restyle(lambda a: tab.session.editor.set_font_size(a, size))
+
+    def set_line_width(self, width: float) -> None:
+        """Change the line width of the selected shape or drawing."""
+        tab = self.current_tab
+        if tab is not None:
+            self._restyle(lambda a: tab.session.editor.set_line_width(a, width))
+
+    def change_markup(self, kind: AnnotKind) -> None:
+        """Turn the selected highlight, underline or strikeout into ``kind``."""
+        tab = self.current_tab
+        if tab is not None:
+            self._restyle(lambda a: tab.session.editor.change_markup(a, kind))
+
+    def copy_marked_text(self) -> None:
+        """Copy the words under the selected highlight, underline or strikeout."""
+        tab, annot = self.current_tab, self._selected_annotation()
+        if tab is None or annot is None:
+            return
+        words = tab.page_view.words(annot.page)
+        box = annot.box
+
+        def inside(b: Box) -> bool:
+            cx, cy = (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2
+            return box.x0 <= cx <= box.x1 and box.y0 <= cy <= box.y1
+
+        text = " ".join(w.text for w in words if inside(w.box))
+        if text:
+            QApplication.clipboard().setText(text)
+            self.statusBar().showMessage(f"Copied {len(text):,} characters", 3000)
+
+    def clear_field(self, field: FormField) -> None:
+        """Empty a form field (untick a checkbox or radio button)."""
+        ticks = field.kind in (FieldKind.CHECKBOX, FieldKind.RADIO)
+        self._fill_field(field, OFF if ticks else "")
+
+    def copy_field_value(self, field: FormField) -> None:
+        """Copy a form field's value to the clipboard."""
+        if field.value not in ("", OFF):
+            QApplication.clipboard().setText(field.value)
+            self.statusBar().showMessage("Copied the field's value", 3000)
 
     # ----- pages and creation ----------------------------------------------------------------
 
@@ -1427,6 +2156,7 @@ class MainWindow(QMainWindow):
                 self.side_panel.select_pages(select)
         self._refresh_titles()
         self._update_controls()
+        self._refresh_marks_notice()
 
     def _page_edit(self, tab: DocumentTab, action: Callable[[], object]) -> bool:
         """Run a page edit with a wait cursor; show any error. Return True on success."""
@@ -1441,12 +2171,12 @@ class MainWindow(QMainWindow):
         QApplication.restoreOverrideCursor()
         return True
 
-    def rotate_pages(self, degrees: int) -> None:
-        """Turn the selected pages (or the current page) by ``degrees`` clockwise."""
+    def rotate_pages(self, degrees: int, pages: list[int] | None = None) -> None:
+        """Turn ``pages`` (default: the selected pages, else the current one) clockwise."""
         tab = self.current_tab
         if tab is None:
             return
-        pages = self._target_pages(tab)
+        pages = pages if pages is not None else self._target_pages(tab)
         if self._page_edit(tab, lambda: tab.session.editor.rotate_pages(pages, degrees)):
             self._after_page_change(tab, pages)
             self.statusBar().showMessage(
@@ -1641,12 +2371,13 @@ class MainWindow(QMainWindow):
         tab.page_view.scroll_to_point(tab.session.current_page, top)
         self._update_controls()
 
-    def add_bookmark(self) -> bool:
-        """Bookmark the spot at the top of the view, after asking for a name."""
+    def add_bookmark(self, page: int | None = None) -> bool:
+        """Bookmark ``page`` (default: the spot at the top of the view), after asking for a name."""
         tab = self.current_tab
         if tab is None:
             return False
-        page = tab.session.current_page
+        whole_page = page is not None
+        page = page if page is not None else tab.session.current_page
         selected = tab.page_view.selected_text().strip()
         short = 0 < len(selected) <= 80 and "\n" not in selected
         initial = selected if short else f"Page {page + 1}"
@@ -1655,7 +2386,8 @@ class MainWindow(QMainWindow):
             return False
         self.side_panel.show()
         self.side_panel.tab_widget.setCurrentWidget(self.side_panel.bookmarks)
-        self.side_panel.bookmarks.add(title, page, tab.page_view.view_top(page))
+        top = 0.0 if whole_page else tab.page_view.view_top(page)
+        self.side_panel.bookmarks.add(title, page, top)
         return True
 
     def rename_bookmark(self, item: object = None) -> None:
@@ -1680,23 +2412,6 @@ class MainWindow(QMainWindow):
             return
         self._refresh_titles()
         self._update_controls()
-
-    def _show_bookmarks_menu(self, global_pos: QPoint) -> None:
-        if self.current_tab is None:
-            return
-        tree = self.side_panel.bookmarks
-        item = tree.currentItem()
-        menu = QMenu(self)
-        menu.addAction(self.act_add_bookmark)
-        if item is not None:
-            menu.addAction("Rename...", lambda: self.rename_bookmark(item))
-            menu.addAction("Delete", lambda: tree.remove(item))
-            menu.addSeparator()
-            menu.addAction("Move Up\tAlt+Up", lambda: tree.shift(item, -1))
-            menu.addAction("Move Down\tAlt+Down", lambda: tree.shift(item, 1))
-            menu.addAction("Nest Under Bookmark Above\tAlt+Right", lambda: tree.indent(item))
-            menu.addAction("Move Out a Level\tAlt+Left", lambda: tree.outdent(item))
-        menu.exec(global_pos)
 
     def _remember_dir(self, path: Path) -> None:
         self._settings.setValue("last_dir", str(path.resolve().parent))
@@ -2031,6 +2746,9 @@ class MainWindow(QMainWindow):
         is_text_box = selected is not None and selected.kind == AnnotKind.TEXTBOX
         self.act_edit_annot.setText("&Edit Text" if is_text_box else "&Edit Comment...")
         self.act_delete_annot.setEnabled(has_annot)
+        kind_name = KIND_NAMES.get(selected.kind, "Comment") if selected is not None else ""
+        self.act_delete_annot.setText(f"&Delete {kind_name}".rstrip())
+        refresh_tooltip(self.act_delete_annot)
         self.act_save.setEnabled(has_doc)
         self.act_save_as.setEnabled(has_doc)
         for act in (

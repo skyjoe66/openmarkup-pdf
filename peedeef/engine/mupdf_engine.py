@@ -112,6 +112,14 @@ def _rgb(values: object) -> Color | None:
     return None
 
 
+_MARKUP_ADDERS = {
+    AnnotKind.HIGHLIGHT: "add_highlight_annot",
+    AnnotKind.UNDERLINE: "add_underline_annot",
+    AnnotKind.STRIKEOUT: "add_strikeout_annot",
+}
+_LINE_TYPES = frozenset({pymupdf.PDF_ANNOT_SQUARE, pymupdf.PDF_ANNOT_LINE, pymupdf.PDF_ANNOT_INK})
+
+
 def _text_style(da: str) -> tuple[float, Color]:
     """Font size and text colour from a default appearance string."""
     size = float(m.group(1)) if (m := _DA_FONT.search(da)) else 0.0
@@ -525,14 +533,16 @@ class MuPdfDocument:
         return tuple(result)
 
     def add_markup(
-        self, index: int, kind: AnnotKind, boxes: list[Box], color: Color, author: str
+        self,
+        index: int,
+        kind: AnnotKind,
+        boxes: list[Box],
+        color: Color,
+        author: str,
+        contents: str = "",
     ) -> int:
         """Add a text markup annotation over ``boxes`` (display coordinates)."""
-        adders = {
-            AnnotKind.HIGHLIGHT: "add_highlight_annot",
-            AnnotKind.UNDERLINE: "add_underline_annot",
-            AnnotKind.STRIKEOUT: "add_strikeout_annot",
-        }
+        adders = _MARKUP_ADDERS
         if kind not in adders:
             raise EngineError(f"{kind} is not a text markup type")
         if not boxes:
@@ -544,9 +554,62 @@ class MuPdfDocument:
             rects = [pymupdf.Rect(b.x0, b.y0, b.x1, b.y1) * derotate for b in boxes]
             annot = getattr(page, adders[kind])(rects)
             annot.set_colors(stroke=color)
-            annot.set_info(title=author)
+            annot.set_info(title=author, content=contents)
             annot.update()
             return int(annot.xref)
+
+    def set_markup_kind(self, index: int, annot_id: int, kind: AnnotKind) -> int:
+        """Replace a text markup with another markup type over the same text."""
+        if kind not in _MARKUP_ADDERS:
+            raise EngineError(f"{kind} is not a text markup type")
+        with ENGINE_LOCK, self._edit(kind.value):
+            self._check_index(index)
+            page = self._doc[index]
+            old = self._find_annot(page, annot_id)
+            if _ANNOT_KIND.get(old.type[0]) not in _MARKUP_ADDERS:
+                raise EngineError("Only highlights, underlines and strikeouts can be changed")
+            points = list(old.vertices or [])
+            quads = [pymupdf.Quad(*points[i : i + 4]) for i in range(0, len(points) - 3, 4)]
+            if not quads:
+                raise EngineError("The markup has no text area")
+            stroke = old.colors.get("stroke")
+            info = old.info
+            page.delete_annot(old)
+            annot = getattr(page, _MARKUP_ADDERS[kind])(quads)
+            annot.set_colors(stroke=stroke)
+            annot.set_info(title=info.get("title", ""), content=info.get("content", ""))
+            annot.update()
+            return int(annot.xref)
+
+    def restyle_annotation(
+        self,
+        index: int,
+        annot_id: int,
+        *,
+        font_size: float | None = None,
+        line_width: float | None = None,
+    ) -> None:
+        """Change a text box's text size, or a shape's or drawing's line width."""
+        if font_size is not None and font_size <= 0:
+            raise EngineError("Text size must be positive")
+        if line_width is not None and line_width <= 0:
+            raise EngineError("Line width must be positive")
+        with ENGINE_LOCK, self._edit("style"):
+            self._check_index(index)
+            page = self._doc[index]
+            annot = self._find_annot(page, annot_id)
+            is_text = annot.type[0] == pymupdf.PDF_ANNOT_FREE_TEXT
+            if font_size is not None:
+                if not is_text:
+                    raise EngineError("Only a text box has a text size")
+                da = self._doc.xref_get_key(annot.xref, "DA")
+                _size, color = _text_style(da[1] if da[0] == "string" else "")
+                annot.update(fontsize=font_size, text_color=color)
+            if line_width is not None:
+                if is_text or annot.type[0] not in _LINE_TYPES:
+                    raise EngineError("Only shapes and drawings have a line width")
+                annot.set_border(width=line_width)
+                annot.update()
 
     def add_note(self, index: int, x: float, y: float, text: str, color: Color, author: str) -> int:
         """Add a sticky note at display point ``(x, y)``."""
@@ -921,6 +984,11 @@ class MuPdfDocument:
             else:
                 for other_page, widget in list(self._widgets_named(info.name)):
                     widget.field_value = value
+                    if not value:
+                        # PyMuPDF skips an empty value, so clear it through MuPDF.
+                        pdf = pymupdf._as_pdf_document(self._doc)
+                        obj = pymupdf.mupdf.pdf_load_object(pdf, widget.xref)
+                        pymupdf.mupdf.pdf_set_field_value(pdf, obj, "", 1)
                     widget.update()
                     changed.add(other_page.number)
             changed.add(index)

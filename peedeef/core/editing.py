@@ -105,8 +105,12 @@ class Editor:
         get_words: Callable[[int], list[Word]],
         kind: AnnotKind,
         color: Color | None = None,
+        contents: str = "",
     ) -> list[int]:
-        """Mark up the selected text, one annotation per page. Return pages changed."""
+        """Mark up the selected text, one annotation per page. Return pages changed.
+
+        ``contents`` becomes the note on each new markup.
+        """
         self._before_edit()
         color = color or DEFAULT_COLORS[kind]
         (first, _), (last, _) = selection.ordered()
@@ -114,7 +118,7 @@ class Editor:
         for page in range(first, last + 1):
             boxes = selection.boxes(page, get_words(page))
             if boxes:
-                self._doc.add_markup(page, kind, boxes, color, self.author)
+                self._doc.add_markup(page, kind, boxes, color, self.author, contents)
                 changed.append(page)
         return changed
 
@@ -134,6 +138,21 @@ class Editor:
         """Change an annotation's comment text."""
         self._before_edit()
         self._doc.update_annotation(annot.page, annot.id, contents=text)
+
+    def change_markup(self, annot: Annotation, kind: AnnotKind) -> int:
+        """Turn a highlight, underline or strikeout into another of the three. Return its id."""
+        self._before_edit()
+        return self._doc.set_markup_kind(annot.page, annot.id, kind)
+
+    def set_font_size(self, annot: Annotation, size: float) -> None:
+        """Change the text size of a text box."""
+        self._before_edit()
+        self._doc.restyle_annotation(annot.page, annot.id, font_size=size)
+
+    def set_line_width(self, annot: Annotation, width: float) -> None:
+        """Change the line width of a shape or drawing."""
+        self._before_edit()
+        self._doc.restyle_annotation(annot.page, annot.id, line_width=width)
 
     def delete(self, annot: Annotation) -> None:
         """Delete an annotation."""

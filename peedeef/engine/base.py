@@ -317,9 +317,33 @@ class PdfDocument(Protocol):
         ...
 
     def add_markup(
-        self, index: int, kind: AnnotKind, boxes: list[Box], color: Color, author: str
+        self,
+        index: int,
+        kind: AnnotKind,
+        boxes: list[Box],
+        color: Color,
+        author: str,
+        contents: str = "",
     ) -> int:
-        """Add a highlight, underline or strikeout over ``boxes``. Return its id."""
+        """Add a highlight, underline or strikeout over ``boxes``. Return its id.
+
+        ``contents`` is an optional note attached to it.
+        """
+        ...
+
+    def set_markup_kind(self, index: int, annot_id: int, kind: AnnotKind) -> int:
+        """Turn a highlight, underline or strikeout into another of the three. Return the new id."""
+        ...
+
+    def restyle_annotation(
+        self,
+        index: int,
+        annot_id: int,
+        *,
+        font_size: float | None = None,
+        line_width: float | None = None,
+    ) -> None:
+        """Change a text box's text size, or the line width of a shape or drawing."""
         ...
 
     def add_note(self, index: int, x: float, y: float, text: str, color: Color, author: str) -> int:

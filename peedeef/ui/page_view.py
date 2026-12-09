@@ -168,6 +168,8 @@ class PageView(QAbstractScrollArea):
         self._pending_annot: Annotation | None = None
         self._press_pos: QPoint | None = None
         self._tool = Tool.SELECT
+        self.context_point: tuple[int, float, float] | None = None  # last right-click
+        self.context_field: FormField | None = None
         self._band: tuple[int, float, float, float, float] | None = None  # page, x0, y0, x1, y1
         # Style for new content, set by the main window.
         self.draw_color: Color | None = None  # None: each type's default colour
@@ -579,6 +581,12 @@ class PageView(QAbstractScrollArea):
             size=annot.font_size or DEFAULT_FONT_SIZE,
         )
 
+    def start_text_box(self, page: int, x: float, y: float) -> None:
+        """Open an empty text box editor with its top-left corner at ``(x, y)`` on ``page``."""
+        self.commit_pending()
+        size = self._sizes[page]
+        self._new_text_box(page, text_box_area(Box(x, y, x, y), size.width, size.height))
+
     def _new_text_box(self, page: int, box: Box) -> None:
         self._open_editor(
             (page, box), page, box, "", multiline=True, max_len=0, size=self.font_size
@@ -982,7 +990,13 @@ class PageView(QAbstractScrollArea):
         super().keyPressEvent(event)
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802 (Qt name)
-        """Right-click: select the annotation under the cursor, then ask for a menu."""
+        """Right-click: select the annotation under the cursor, then ask for a menu.
+
+        ``context_point`` and ``context_field`` say where the click landed, so
+        the menu can offer actions for that spot or that form field.
+        """
+        self.context_point = self._page_point(event.pos())
+        self.context_field = self._field_at(event.pos()) if self._tool == Tool.SELECT else None
         annot = self._annot_at(event.pos())
         if annot is not None:
             self.select_annotation(annot)
