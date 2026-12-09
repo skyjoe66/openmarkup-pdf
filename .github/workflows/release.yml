@@ -1,0 +1,99 @@
+name: Release
+
+# Push a tag such as v0.8.0 on a commit that is on main. This workflow:
+#   1. checks the tag matches __version__ and is on main, and runs the tests;
+#   2. builds the Microsoft Store package (MSIX) with the identity Partner Center
+#      assigned, and keeps it as the "PeeDeeF-store-package" artifact of this run,
+#      ready to upload in Partner Center (the Store signs it);
+#   3. creates a DRAFT GitHub Release for the tag. GitHub attaches the source code
+#      for the tag, which is the AGPL source offer for that Store version.
+# Nothing is public until the draft is published and the Store submission passes.
+#
+# Settings > Secrets and variables > Actions > Variables (from Partner Center >
+# the app > Product identity):
+#   MSIX_IDENTITY_NAME, MSIX_PUBLISHER, MSIX_PUBLISHER_DISPLAY_NAME
+# and, once the listing is live, STORE_URL (the app's apps.microsoft.com link).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build the Store package and draft the release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Check the tag, version and Store identity
+        id: meta
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+        run: |
+          $version = (python -c "import peedeef; print(peedeef.__version__)").Trim()
+          if ("${{ github.ref_name }}" -ne "v$version") {
+            throw "Tag ${{ github.ref_name }} does not match __version__ $version"
+          }
+          git fetch origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Tagged commit is not on main. Release from main only." }
+          if (-not $env:MSIX_IDENTITY_NAME -or -not $env:MSIX_PUBLISHER) {
+            throw "Set the MSIX_* repository variables from Partner Center first (see _packaging/RELEASING.md)."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+      - name: Build app
+        shell: pwsh
+        run: ./_packaging/build.ps1 -Stage app
+
+      - name: Build the Store package
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: python _packaging/make_msix.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PeeDeeF-store-package
+          path: _packaging/output/PeeDeeF-*.msix
+          retention-days: 90
+
+      - name: Draft the GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_URL: ${{ vars.STORE_URL }}
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $store = if ($env:STORE_URL) { $env:STORE_URL } else { "the Microsoft Store" }
+          $notes = @"
+          PeeDeeF $version for Windows 10 and 11.
+
+          Install PeeDeeF from $store.
+
+          PeeDeeF is free software under the GNU AGPL v3 or later. This release is the
+          source code of the Store version $version: commit $env:GITHUB_SHA, attached below
+          as "Source code". Build steps are in README.md. Third-party licenses are in
+          licenses/THIRD_PARTY_NOTICES.txt and in the app under Help > Licenses and Notices.
+          "@
+          $notes = ($notes -split "`n" | ForEach-Object { $_.Trim() }) -join "`n"
+          gh release create "${{ github.ref_name }}" --draft --verify-tag `
+            --title "PeeDeeF $version" --notes $notes

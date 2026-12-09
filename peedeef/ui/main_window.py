@@ -63,6 +63,8 @@ from peedeef.core.crashlog import get_logger
 from peedeef.core.editing import DEFAULT_FONT_SIZE, DEFAULT_LINE_WIDTH, PALETTE
 from peedeef.core.geometry import image_box
 from peedeef.core.layout import MARGIN_PX
+from peedeef.core.legal import COPYRIGHT, LICENSE_NAME, SOURCE_URL
+from peedeef.core.package_info import visible_path
 from peedeef.core.pages import SplitPart, format_page_ranges, safe_file_stem
 from peedeef.core.preferences import Preferences, open_zoom_level
 from peedeef.core.recovery import RecoveryStore
@@ -104,6 +106,7 @@ from peedeef.ui.document_tab import DocumentTab
 from peedeef.ui.find_bar import FindBar
 from peedeef.ui.icons import clear_cache as clear_icon_cache
 from peedeef.ui.icons import icon
+from peedeef.ui.licenses_dialog import LicensesDialog
 from peedeef.ui.page_dialogs import (
     FILES_FILTER,
     CombineDialog,
@@ -536,6 +539,8 @@ class MainWindow(QMainWindow):
         self.act_panel.setText("&Navigation Panel")
         self.act_panel.setShortcut(QKeySequence("F4"))
         self.act_about = self._action("&About PeeDeeF", None, self.show_about)
+        self.act_licenses = self._action("&Licenses and Notices", None, self.show_licenses)
+        self.act_source = self._action("&Source Code", None, self.open_source_page)
         self.act_settings = self._action(
             "Se&ttings...", QKeySequence(std.Preferences) or "Ctrl+,", self.show_settings
         )
@@ -725,6 +730,8 @@ class MainWindow(QMainWindow):
         help_menu.addAction(self.act_shortcuts)
         help_menu.addSeparator()
         help_menu.addAction(self.act_log_folder)
+        help_menu.addSeparator()
+        help_menu.addActions([self.act_licenses, self.act_source])
         help_menu.addSeparator()
         help_menu.addAction(self.act_about)
 
@@ -2922,7 +2929,7 @@ class MainWindow(QMainWindow):
             self.show_error("The error log is not running.")
             return
         self.log_folder.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.log_folder)))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(visible_path(self.log_folder))))
 
     def report_error(self, summary: str) -> None:
         """Tell the user an unexpected error happened. It is already in the log.
@@ -2961,13 +2968,33 @@ class MainWindow(QMainWindow):
     # ----- help -------------------------------------------------------------------------------
 
     def show_about(self) -> None:
-        """Show version and license information."""
+        """Show version, copyright, license and where the source code is."""
         engine_version = getattr(self._engine, "version", lambda: self._engine.name)()
-        QMessageBox.about(
-            self,
-            f"About {APP_NAME}",
+        box = QMessageBox(self)
+        box.setWindowTitle(f"About {APP_NAME}")
+        box.setIconPixmap(self.windowIcon().pixmap(64, 64))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
             f"<b>{APP_NAME}</b> {__version__}<br>"
-            "A personal PDF reader, creator and editor.<br><br>"
-            f"PDF engine: {engine_version}, licensed under the GNU AGPL v3.<br>"
-            "Interface: Qt for Python (PySide6), licensed under the GNU LGPL v3.",
+            "A free PDF reader, creator and editor.<br>"
+            f"{COPYRIGHT}<br><br>"
+            f"{APP_NAME} is free software under the {LICENSE_NAME}. It comes with "
+            "no warranty.<br>"
+            f'Source code: <a href="{SOURCE_URL}">{SOURCE_URL}</a><br><br>'
+            f"PDF engine: {engine_version} (AGPL v3).<br>"
+            "Interface: Qt for Python (PySide6), LGPL v3.<br>"
+            "Full texts and other components: Help &gt; Licenses and Notices."
         )
+        licenses = box.addButton("Licenses...", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is licenses:
+            self.show_licenses()
+
+    def show_licenses(self) -> None:
+        """Show PeeDeeF's license and the third-party notices."""
+        LicensesDialog(self).exec()
+
+    def open_source_page(self) -> None:
+        """Open the source code repository in the browser."""
+        QDesktopServices.openUrl(QUrl(SOURCE_URL))

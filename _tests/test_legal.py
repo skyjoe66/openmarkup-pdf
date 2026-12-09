@@ -1,0 +1,82 @@
+"""Open source release: license files, notices and the Help menu entries."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox
+from pytestqt.qtbot import QtBot
+
+from peedeef.core.legal import COPYRIGHT, SOURCE_URL, license_files
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_license_is_agpl_v3() -> None:
+    text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert text.lstrip().startswith("GNU AFFERO GENERAL PUBLIC LICENSE")
+    assert "Version 3, 19 November 2007" in text
+
+
+def test_license_files_in_a_checkout() -> None:
+    names = [p.name for p in license_files()]
+    assert names[:2] == ["THIRD_PARTY_NOTICES.txt", "LICENSE"]
+    for required in ("LGPL-3.0.txt", "GPL-3.0.txt", "Apache-2.0.txt"):
+        assert required in names
+
+
+def test_notices_cover_every_allowed_bundle_component() -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "_packaging"))
+    try:
+        from bundle_notices import COVERED
+    finally:
+        sys.path.pop(0)
+    notices = (ROOT / "licenses" / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
+    words = {"pymupdf": "PyMuPDF", "pyside6-essentials": "PySide6", "shiboken6": "Shiboken6"}
+    for dist in COVERED:
+        assert words.get(dist, "PyInstaller") in notices
+    assert COPYRIGHT in notices
+    assert SOURCE_URL in notices
+
+
+def test_version_resource_names_the_copyright_holder() -> None:
+    spec = (ROOT / "_packaging" / "peedeef.spec").read_text(encoding="utf-8")
+    assert re.search(r'"LegalCopyright", "Copyright \(C\) \d{4} Joe Caridi', spec)
+
+
+def test_help_menu_licenses_dialog(window_factory, qtbot: QtBot) -> None:  # noqa: ANN001
+    w = window_factory()
+    seen: list[str] = []
+
+    def close_dialog() -> None:
+        dialog = QApplication.activeModalWidget()
+        assert dialog is not None
+        seen.append(dialog.windowTitle())
+        seen.append(dialog.text.toPlainText()[:40])  # type: ignore[attr-defined]
+        dialog.reject()
+
+    QTimer.singleShot(0, close_dialog)
+    w.act_licenses.trigger()
+    assert seen[0] == "PeeDeeF Licenses"
+    assert seen[1].startswith("PeeDeeF third-party notices")
+
+
+def test_about_names_license_and_source(window_factory, qtbot: QtBot) -> None:  # noqa: ANN001
+    w = window_factory()
+    seen: list[str] = []
+
+    def close_box() -> None:
+        box = QApplication.activeModalWidget()
+        assert isinstance(box, QMessageBox)
+        seen.append(box.text())
+        box.button(QMessageBox.StandardButton.Ok).click()
+
+    QTimer.singleShot(0, close_box)
+    w.act_about.trigger()
+    assert SOURCE_URL in seen[0]
+    assert "AGPL" in seen[0] or "Affero" in seen[0]
+    assert COPYRIGHT in seen[0]

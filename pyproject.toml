@@ -1,6 +1,9 @@
 [project]
 name = "peedeef"
-description = "PeeDeeF: a personal Windows PDF reader, creator and editor."
+description = "PeeDeeF: a free Windows PDF reader, creator and editor."
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "licenses/*.txt"]
+authors = [{ name = "Joe Caridi" }]
 requires-python = ">=3.13"
 dynamic = ["version"]
 
