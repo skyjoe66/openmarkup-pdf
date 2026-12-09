@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from peedeef import APP_NAME
+from peedeef.core.package_info import package_family_name
 from peedeef.core.preferences import AUTOSAVE_CHOICES, OPEN_ZOOM_LABELS, OpenZoom, Preferences
 
 # Windows 11 opens this app's own page in Settings > Apps > Default apps.
@@ -37,11 +38,23 @@ def _autosave_label(minutes: int) -> str:
     return "Every minute" if minutes == 1 else f"Every {minutes} minutes"
 
 
+def default_apps_uri() -> str:
+    """Return the Settings link for PeeDeeF's own Default apps page.
+
+    A Store (MSIX) install is registered under its package app ID instead of the
+    RegisteredApplications name the classic installer writes.
+    """
+    family = package_family_name()
+    if family:
+        return f"ms-settings:defaultapps?registeredAUMID={family}!PeeDeeF"
+    return DEFAULT_APPS_URI
+
+
 def open_default_apps() -> bool:
     """Open Windows Settings at PeeDeeF's Default apps page. Return False off Windows."""
     if sys.platform != "win32":
         return False
-    return QDesktopServices.openUrl(QUrl(DEFAULT_APPS_URI)) or QDesktopServices.openUrl(
+    return QDesktopServices.openUrl(QUrl(default_apps_uri())) or QDesktopServices.openUrl(
         QUrl(DEFAULT_APPS_FALLBACK_URI)
     )
 

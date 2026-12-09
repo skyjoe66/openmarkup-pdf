@@ -475,6 +475,7 @@ class SidePanel(QDockWidget):
     delete_pages_requested = Signal()
     annotation_clicked = Signal(object)  # Annotation
     annotation_activated = Signal(object)  # Annotation (double-click)
+    comments_context_requested = Signal(QPoint)  # global position
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Build empty thumbnail and bookmark views."""
@@ -514,6 +515,12 @@ class SidePanel(QDockWidget):
         self.comments.setColumnWidth(0, 44)
         self.comments.setColumnWidth(1, 80)
         self.comments.itemClicked.connect(self._on_comment_clicked)
+        self.comments.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.comments.customContextMenuRequested.connect(
+            lambda pos: self.comments_context_requested.emit(
+                self.comments.viewport().mapToGlobal(pos)
+            )
+        )
         self.comments.itemDoubleClicked.connect(
             lambda item, _col: self.annotation_activated.emit(item.data(0, PAGE_ROLE))
         )
@@ -622,6 +629,10 @@ class SidePanel(QDockWidget):
         except EngineError:
             outline = []
         self.bookmarks.fill(outline)
+
+    def go_to_bookmark(self, item: QTreeWidgetItem) -> None:
+        """Show the spot a bookmark points to."""
+        self._on_bookmark(item)
 
     def _on_bookmark(self, item: QTreeWidgetItem) -> None:
         page = item.data(0, PAGE_ROLE)
