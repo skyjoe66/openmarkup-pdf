@@ -69,6 +69,52 @@ jobs:
             throw "First copy did not receive the file"
           }
           Stop-Process -Id $first.Id
+      - name: Printer test (install with printer, print, open in PeeDeeF, uninstall)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = Get-ChildItem "_packaging\output\PeeDeeF-Setup-*.exe" | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP "PeeDeeF-app"
+          $data = Join-Path $env:LOCALAPPDATA "PeeDeeF\PeeDeeF"
+          $printDir = Join-Path $data "print"
+          Get-Process PeeDeeF -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item (Join-Path $data "logs\peedeef.log") -ErrorAction SilentlyContinue
+          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$dir`"", "/TASKS=`"printer`"", "/LOG=`"$env:RUNNER_TEMP\setup.log`"" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log"; throw "Setup exited with $($p.ExitCode)" }
+          Get-Content (Join-Path $printDir "printer-setup.log") -ErrorAction SilentlyContinue
+          if (-not (Get-PrinterDriver -Name "Microsoft Print To PDF" -ErrorAction SilentlyContinue)) {
+            Write-Host "::warning::Microsoft Print To PDF is not available on this runner; printing not tested here"
+            exit 0
+          }
+          $printer = Get-Printer -Name "PeeDeeF"
+          Write-Host "Printer: $($printer.Name) driver=$($printer.DriverName) port=$($printer.PortName)"
+          if (-not (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "PeeDeeF Printer Helper" -ErrorAction SilentlyContinue)) { throw "Helper not set to start at sign-in" }
+          $deadline = (Get-Date).AddSeconds(20)
+          while (-not (Get-Process PeeDeeFPrint -ErrorAction SilentlyContinue)) {
+            if ((Get-Date) -gt $deadline) { throw "Printer helper did not start" }
+            Start-Sleep -Milliseconds 500
+          }
+          "Printed from CI by the PeeDeeF printer test." | Out-Printer -Name "PeeDeeF"
+          $log = Join-Path $data "logs\peedeef.log"
+          $deadline = (Get-Date).AddSeconds(90)
+          $opened = $false
+          while ((Get-Date) -lt $deadline) {
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "Opening 1 printed file" -Quiet)) { $opened = $true; break }
+            Start-Sleep -Seconds 1
+          }
+          Write-Host "--- printer helper log"; Get-Content (Join-Path $printDir "monitor.log") -ErrorAction SilentlyContinue
+          Write-Host "--- PeeDeeF log"; Get-Content $log -ErrorAction SilentlyContinue
+          if (-not $opened) { Get-PrintJob -PrinterName "PeeDeeF" | Format-List; throw "Printed job did not open in PeeDeeF" }
+          $left = Get-ChildItem (Join-Path $printDir "jobs") -Filter *.pdf -ErrorAction SilentlyContinue
+          if ($left) { throw "Printed file was not removed after opening: $($left.Name)" }
+          Get-Process PeeDeeF -ErrorAction SilentlyContinue | Stop-Process -Force
+          $u = Start-Process (Join-Path $dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
+          Start-Sleep -Seconds 5
+          if (Get-Printer -Name "PeeDeeF" -ErrorAction SilentlyContinue) { throw "Uninstall left the PeeDeeF printer" }
+          if (Get-Process PeeDeeFPrint -ErrorAction SilentlyContinue) { throw "Uninstall left the printer helper running" }
+          if (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "PeeDeeF Printer Helper" -ErrorAction SilentlyContinue) { throw "Uninstall left the sign-in entry" }
+          if (Get-PrinterPort | Where-Object Name -like "*PeeDeeF-print.pdf") { Write-Host "::warning::Port still listed after uninstall" }
+          Write-Host "Printer install, print and uninstall all worked."
       - uses: actions/upload-artifact@v4
         with:
           name: PeeDeeF-installer

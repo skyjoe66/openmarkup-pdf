@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import getpass
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -164,6 +165,7 @@ class MainWindow(QMainWindow):
         self.log_folder: Path | None = None  # set by the app once the crash log is running
         self._error_showing = False
         self._pending_open: list[str] = []
+        self._pending_printed: list[str] = []
         self._color: Color | None = None  # None means each type's default colour
 
         # Dialog hooks. Tests replace these so no modal dialog blocks them.
@@ -2120,6 +2122,46 @@ class MainWindow(QMainWindow):
             opened += 1
         self.bring_to_front()
         return opened
+
+    def open_printed_files(self, paths: list[str]) -> int:
+        """Open files from the PeeDeeF printer as new, unsaved documents.
+
+        Like :meth:`open_files`, waits while a dialog is open. Return how many
+        documents opened (0 when deferred).
+        """
+        self._pending_printed.extend(paths)
+        if QApplication.activeModalWidget() is not None:
+            QTimer.singleShot(DEFER_OPEN_MS, lambda: self.open_printed_files([]))
+            self.bring_to_front()
+            return 0
+        pending, self._pending_printed = self._pending_printed, []
+        get_logger().info("Opening %d printed file(s)", len(pending))
+        opened = sum(1 for entry in pending if self.open_printed(Path(entry)))
+        self.bring_to_front()
+        return opened
+
+    def open_printed(self, path: Path) -> bool:
+        """Open one printed file as a new unsaved document, then delete the file.
+
+        The tab is named after the printed document, and Save asks where to
+        put it. If the file cannot be read it is left where it is.
+        """
+        try:
+            data = path.read_bytes()
+            doc = self._engine.open_bytes(data)
+        except (OSError, EngineError) as exc:
+            message = f"Could not open the printed document {path.name}: {exc}"
+            get_logger().error(message)
+            self.statusBar().showMessage(message, 8000)
+            return False
+        # The printer helper adds " (2)" when two jobs share a name.
+        stem = re.sub(r" \(\d+\)$", "", path.stem)
+        self._open_new(doc, safe_file_stem(stem, "Printed document"))
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return True
 
     def bring_to_front(self) -> None:
         """Restore the window if minimized and make it the active window."""

@@ -51,21 +51,54 @@ def server_name(app_name: str, user: str | None = None) -> str:
     return f"{app_name}-{digest}"
 
 
-def encode_request(paths: list[str]) -> bytes:
-    """Encode the files to open as one newline-terminated JSON message."""
-    return json.dumps({"open": paths}).encode("utf-8") + b"\n"
+def encode_request(paths: list[str], printed: list[str] | None = None) -> bytes:
+    """Encode the files to open as one newline-terminated JSON message.
+
+    ``printed`` are files that came from the PeeDeeF printer; they open as new,
+    unsaved documents rather than as the file itself.
+    """
+    message: dict[str, list[str]] = {"open": paths}
+    if printed:
+        message["printed"] = printed
+    return json.dumps(message).encode("utf-8") + b"\n"
 
 
-def decode_request(data: bytes) -> list[str]:
-    """Return the file paths in a request, or an empty list if it is malformed."""
+def _string_list(message: object, key: str) -> list[str]:
+    value = message.get(key) if isinstance(message, dict) else None
+    if not isinstance(value, list):
+        return []
+    return [p for p in value if isinstance(p, str)]
+
+
+def decode_message(data: bytes) -> tuple[list[str], list[str]]:
+    """Return ``(files to open, printed files)``; both empty if malformed."""
     try:
         message = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        return []
-    paths = message.get("open") if isinstance(message, dict) else None
-    if not isinstance(paths, list):
-        return []
-    return [p for p in paths if isinstance(p, str)]
+        return [], []
+    return _string_list(message, "open"), _string_list(message, "printed")
+
+
+def decode_request(data: bytes) -> list[str]:
+    """Return the file paths to open in a request, or an empty list if malformed."""
+    return decode_message(data)[0]
+
+
+def split_printed(args: list[str]) -> tuple[list[str], list[str]]:
+    """Split command-line arguments into ``(files, printed files)``.
+
+    Everything after ``--printed`` is a printed file. Other arguments that
+    start with ``--`` are ignored.
+    """
+    files: list[str] = []
+    printed: list[str] = []
+    target = files
+    for arg in args:
+        if arg == "--printed":
+            target = printed
+        elif arg and not arg.startswith("--"):
+            target.append(arg)
+    return files, printed
 
 
 def absolute_paths(args: list[str], cwd: Path | None = None) -> list[str]:
@@ -91,14 +124,19 @@ def allow_foreground() -> None:
             pass
 
 
-def send_to_running(name: str, paths: list[str], wait_ms: int = HANDOFF_WAIT_MS) -> bool:
-    """Send ``paths`` to the running copy. Return True once it has confirmed.
+def send_to_running(
+    name: str,
+    paths: list[str],
+    wait_ms: int = HANDOFF_WAIT_MS,
+    printed: list[str] | None = None,
+) -> bool:
+    """Send ``paths`` (and ``printed``) to the running copy. True once it has confirmed.
 
     Retries for up to ``wait_ms`` because the running copy may still be
     starting its server.
     """
     deadline = QDeadlineTimer(wait_ms)
-    payload = encode_request(paths)
+    payload = encode_request(paths, printed)
     while True:
         socket = QLocalSocket()
         socket.connectToServer(name)
@@ -126,6 +164,8 @@ class InstanceServer(QObject):
     """Listens for later launches and emits the files they ask to open."""
 
     files_requested = Signal(list)
+    # Files from the PeeDeeF printer, opened as new unsaved documents.
+    printed_requested = Signal(list)
 
     def __init__(self, name: str, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -162,7 +202,11 @@ class InstanceServer(QObject):
         self._buffers[socket] = b""
         socket.write(QByteArray(ACK))
         socket.flush()
-        self.files_requested.emit(decode_request(data.strip()))
+        files, printed = decode_message(data.strip())
+        if files or not printed:
+            self.files_requested.emit(files)
+        if printed:
+            self.printed_requested.emit(printed)
 
     def _drop(self, socket: QLocalSocket) -> None:
         self._buffers.pop(socket, None)
@@ -193,10 +237,10 @@ class SingleInstance:
             self.server = None
         return True
 
-    def hand_off(self, paths: list[str]) -> bool:
+    def hand_off(self, paths: list[str], printed: list[str] | None = None) -> bool:
         """Send files to the primary copy. Return True if it took them."""
         allow_foreground()
-        return send_to_running(self.name, paths)
+        return send_to_running(self.name, paths, printed=printed)
 
     def release(self) -> None:
         """Stop the server and free the lock."""
