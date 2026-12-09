@@ -34,6 +34,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QResizeEvent,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -744,9 +745,14 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(TOOLBAR_STYLE)
         self._mode = Mode.READ
         self._wide_bar_width: int | None = None  # main row width with words on the modes
+        self._narrow_bar_width = 0  # main row width with icons on the modes
         tb = self._new_bar("Main", "MainToolbar")
         self.main_bar = tb
-        tb.addActions([self.act_open, self.act_save, self.act_print])
+        # Print and Fit Width sit on the main row through stand-ins, so a narrow
+        # window can drop them from the row while the menus keep them.
+        self._bar_print = self._stand_in(self.act_print, "print")
+        self._bar_fit = self._stand_in(self.act_fit_width, "fit_width")
+        tb.addActions([self.act_open, self.act_save, self._bar_print])
         tb.addSeparator()
         tb.addAction(self.act_panel)
         tb.addSeparator()
@@ -757,7 +763,7 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.act_zoom_out)
         tb.addWidget(self._zoom_label)
-        tb.addActions([self.act_zoom_in, self.act_fit_width])
+        tb.addActions([self.act_zoom_in, self._bar_fit])
         tb.addSeparator()
         tb.addActions([self.act_undo, self.act_redo])
         tb.addSeparator()
@@ -886,13 +892,35 @@ class MainWindow(QMainWindow):
         """A mode button was clicked: switch to it, or back to Read if it was already on."""
         self.set_mode(mode if self.mode_actions[mode].isChecked() else Mode.READ)
 
-    def _apply_mode_style(self) -> None:
-        """Words on the mode buttons, or icons only when the window is too narrow for them."""
-        if self._wide_bar_width is None:
-            self._set_mode_buttons(narrow=False)
-            self._wide_bar_width = self.main_bar.sizeHint().width()
-        narrow = self.width() < max(NARROW_WIDTH, self._wide_bar_width + 8)
+    def _stand_in(self, action: QAction, icon_name: str) -> QAction:
+        """A toolbar copy of ``action`` that can be hidden without hiding it in the menus."""
+        copy = QAction(action.text(), self)
+        copy.triggered.connect(action.trigger)
+        describe(copy, icon_name, str(action.property("tip") or ""))
+        copy.setToolTip(action.toolTip())
+        action.changed.connect(lambda: copy.setEnabled(action.isEnabled()))
+        return copy
+
+    def _set_main_row(self, *, narrow: bool, compact: bool) -> None:
         self._set_mode_buttons(narrow=narrow)
+        self._bar_print.setVisible(not compact)
+        self._bar_fit.setVisible(not compact)
+
+    def _apply_mode_style(self) -> None:
+        """Fit the main row to the window.
+
+        Wide: words on the mode buttons. Narrower: icons on the mode buttons.
+        Narrowest: Print and Fit Width also leave the row (they stay in the menus).
+        """
+        if self._wide_bar_width is None:
+            widths = []
+            for narrow, compact in ((False, False), (True, False)):
+                self._set_main_row(narrow=narrow, compact=compact)
+                widths.append(self.main_bar.sizeHint().width())
+            self._wide_bar_width, self._narrow_bar_width = widths
+        narrow = self.width() < max(NARROW_WIDTH, self._wide_bar_width + 8)
+        compact = narrow and self.width() < self._narrow_bar_width + 8
+        self._set_main_row(narrow=narrow, compact=compact)
 
     def _set_mode_buttons(self, *, narrow: bool) -> None:
         style = (
@@ -951,6 +979,12 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "_mode_buttons"):
             self._apply_mode_style()
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 (Qt name)
+        """Measure the main row once styles are applied, then fit it to the window."""
+        super().showEvent(event)
+        self._wide_bar_width = None
+        self._apply_mode_style()
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 (Qt name)
         """Redraw the icons when Windows switches between light and dark."""

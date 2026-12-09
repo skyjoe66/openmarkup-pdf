@@ -160,7 +160,8 @@ def test_main_row_fits_without_overflow(window_factory, sample_pdf: Path, width:
     ext = [
         b for b in w.main_bar.findChildren(QToolButton) if b.objectName() == "qt_toolbar_ext_button"
     ]
-    assert not any(b.isVisible() for b in ext), f"main row overflows at {w.width()} px"
+    need = w.main_bar.sizeHint().width()
+    assert not any(b.isVisible() for b in ext), f"main row needs {need} px at {w.width()} px"
 
 
 def test_unapplied_marks_notice(window_factory, sample_pdf: Path) -> None:
