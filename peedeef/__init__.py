@@ -12,5 +12,5 @@ for more details. You should have received a copy of it along with this
 program (LICENSE). If not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 APP_NAME = "PeeDeeF"
