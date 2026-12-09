@@ -106,6 +106,14 @@ class DocumentSession:
         page_width = self._doc.page_size(self._page).width
         return max(MIN_ZOOM, min(viewport_width_px / page_width, MAX_ZOOM))
 
+    def fit_page_zoom(self, viewport_width_px: int, viewport_height_px: int) -> float:
+        """Return the zoom that shows the whole current page inside a viewport."""
+        if self.page_count == 0 or viewport_width_px <= 0 or viewport_height_px <= 0:
+            return self._zoom
+        size = self._doc.page_size(self._page)
+        zoom = min(viewport_width_px / size.width, viewport_height_px / size.height)
+        return max(MIN_ZOOM, min(zoom, MAX_ZOOM))
+
     def render_current(self, device_pixel_ratio: float = 1.0) -> RenderedPage:
         """Render the current page at the current zoom and display scaling."""
         return self._doc.render_page(self._page, self._zoom * device_pixel_ratio)

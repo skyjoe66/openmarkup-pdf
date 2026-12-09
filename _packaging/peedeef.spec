@@ -2,9 +2,41 @@
 #   pyinstaller --noconfirm --distpath _packaging/output/dist --workpath _packaging/output/build _packaging/peedeef.spec
 # Produces a one-folder app: _packaging/output/dist/PeeDeeF/PeeDeeF.exe
 
+import re
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH).parent
+ICON = ROOT / "peedeef" / "resources" / "peedeef.ico"
+VERSION = re.search(
+    r'__version__ = "([^"]+)"', (ROOT / "peedeef" / "__init__.py").read_text()
+).group(1)
+
+
+def version_info():
+    """Windows file version resource, shown in the exe's Properties > Details."""
+    if sys.platform != "win32":
+        return None
+    from PyInstaller.utils.win32 import versioninfo as vi
+
+    parts = tuple(int(p) for p in (VERSION.split(".") + ["0", "0", "0"])[:4])
+    strings = [
+        vi.StringStruct("CompanyName", "PeeDeeF"),
+        vi.StringStruct("FileDescription", "PeeDeeF PDF reader and editor"),
+        vi.StringStruct("FileVersion", VERSION),
+        vi.StringStruct("InternalName", "PeeDeeF"),
+        vi.StringStruct("OriginalFilename", "PeeDeeF.exe"),
+        vi.StringStruct("ProductName", "PeeDeeF"),
+        vi.StringStruct("ProductVersion", VERSION),
+    ]
+    return vi.VSVersionInfo(
+        ffi=vi.FixedFileInfo(filevers=parts, prodvers=parts),
+        kids=[
+            vi.StringFileInfo([vi.StringTable("040904B0", strings)]),
+            vi.VarFileInfo([vi.VarStruct("Translation", [0x0409, 1200])]),
+        ],
+    )
+
 
 # PyMuPDF 2.x installs AI layout and LLM helpers as dependencies. PeeDeeF does
 # not use them, and pymupdf does not import them, so keep them out of the build.
@@ -29,7 +61,8 @@ a = Analysis(
     [str(ROOT / "peedeef" / "app.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[],
+    # Window and taskbar icon, loaded at run time from peedeef/resources.
+    datas=[(str(ROOT / "peedeef" / "resources"), "peedeef/resources")],
     hiddenimports=[],
     excludes=EXCLUDES,
     noarchive=False,
@@ -44,8 +77,8 @@ exe = EXE(
     name="PeeDeeF",
     console=False,
     upx=False,
-    version=None,
-    icon=None,
+    version=version_info(),
+    icon=str(ICON),
 )
 
 coll = COLLECT(
