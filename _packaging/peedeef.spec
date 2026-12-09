@@ -78,12 +78,14 @@ a = Analysis(
 # machine's PATH (on GitHub runners: MySQL's OpenSSL, Java's runtime DLLs):
 # - Qt's TLS backends. PeeDeeF makes no network connections; QtNetwork is only
 #   used for the local single-window socket. The OpenSSL backend would drag in
-#   libssl/libcrypto from wherever they are found.
+#   libssl/libcrypto from wherever they are found. PyInstaller's PySide6 hook
+#   also adds those DLLs by name, so drop them too. (Python's own OpenSSL is
+#   libcrypto-3.dll without "-x64" and stays.)
 # - Windows API-set and Universal C Runtime DLLs, which are part of Windows 10/11.
 def _keep(entry):
     dest = entry[0].replace("\\", "/").lower()
     name = dest.rsplit("/", 1)[-1]
-    if "/plugins/tls/" in f"/{dest}":
+    if "/plugins/tls/" in f"/{dest}" or name in ("libssl-3-x64.dll", "libcrypto-3-x64.dll"):
         return False
     return not (name.startswith("api-ms-win-") or name == "ucrtbase.dll")
 
