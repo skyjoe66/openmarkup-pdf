@@ -306,11 +306,12 @@ def test_error_report_does_not_stack(qtbot: QtBot, window_factory) -> None:
 
 def test_window_geometry_restored(qtbot: QtBot, window_factory) -> None:
     w = window_factory()
-    w.resize(700, 520)
+    w.resize(700, 520)  # may be clamped by the window's minimum size or the screen
+    saved_width = w.width()
     w.close()
     again = window_factory()  # the test factory resizes; restore again to check
     again._restore_geometry()
-    assert again.width() == 700
+    assert again.width() == saved_width
 
 
 # ----- icon --------------------------------------------------------------------------------
