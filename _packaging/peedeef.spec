@@ -6,6 +6,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, SPECPATH)
+from bundle_notices import notice_entries  # noqa: E402
+
 ROOT = Path(SPECPATH).parent
 ICON = ROOT / "peedeef" / "resources" / "peedeef.ico"
 VERSION = re.search(
@@ -21,7 +24,8 @@ def version_info():
 
     parts = tuple(int(p) for p in (VERSION.split(".") + ["0", "0", "0"])[:4])
     strings = [
-        vi.StringStruct("CompanyName", "PeeDeeF"),
+        vi.StringStruct("CompanyName", "Joe Caridi"),
+        vi.StringStruct("LegalCopyright", "Copyright (C) 2026 Joe Caridi. License: AGPL-3.0-or-later"),
         vi.StringStruct("FileDescription", "PeeDeeF PDF reader and editor"),
         vi.StringStruct("FileVersion", VERSION),
         vi.StringStruct("InternalName", "PeeDeeF"),
@@ -49,6 +53,9 @@ EXCLUDES = [
     "tabulate",
     "yaml",
     "tkinter",
+    # Pillow is installed for the interop tests; PyMuPDF only imports it on demand
+    # for Pixmap.pil_* helpers that PeeDeeF does not call.
+    "PIL",
     "PySide6.QtWebEngineCore",
     "PySide6.QtWebEngineWidgets",
     "PySide6.QtQml",
@@ -67,6 +74,10 @@ a = Analysis(
     excludes=EXCLUDES,
     noarchive=False,
 )
+# License texts and the generated component list go to _internal/peedeef/licenses.
+# The build stops here if a bundled package is missing from the notices.
+a.datas += notice_entries(a.pure + a.binaries + a.datas, Path(workpath))
+
 pyz = PYZ(a.pure)
 
 exe = EXE(

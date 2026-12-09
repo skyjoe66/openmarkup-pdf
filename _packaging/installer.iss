@@ -10,7 +10,17 @@
 AppId={{8C3F5E2A-6B1D-4C8E-9A57-3E0D2B4F7A11}
 AppName=PeeDeeF
 AppVersion={#AppVersion}
-AppPublisher=PeeDeeF
+AppPublisher=Joe Caridi
+AppCopyright=Copyright (C) 2026 Joe Caridi
+AppPublisherURL=https://github.com/skyjoe66/peedeef
+AppSupportURL=https://github.com/skyjoe66/peedeef/issues
+AppUpdatesURL=https://github.com/skyjoe66/peedeef/releases
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany=Joe Caridi
+VersionInfoCopyright=Copyright (C) 2026 Joe Caridi
+VersionInfoDescription=PeeDeeF Setup
+; GNU AGPL v3 shown before install. build.ps1 writes this CRLF copy of LICENSE.
+LicenseFile=output\LICENSE.txt
 DefaultDirName={autopf}\PeeDeeF
 DefaultGroupName=PeeDeeF
 DisableProgramGroupPage=yes
@@ -37,6 +47,9 @@ Name: "pdfassoc"; Description: "Add PeeDeeF to the ""Open with"" list for PDF fi
 
 [Files]
 Source: "output\dist\PeeDeeF\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; License and notices next to PeeDeeF.exe as well as inside _internal, where the app reads them.
+Source: "output\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\licenses\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; The ID matches the one the app sets at start, so the pinned shortcut and the

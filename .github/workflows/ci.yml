@@ -44,6 +44,18 @@ jobs:
       - name: Build app and installer
         shell: pwsh
         run: ./_packaging/build.ps1
+      - name: Check license files in the build
+        shell: pwsh
+        run: |
+          $dir = "_packaging\output\dist\PeeDeeF\_internal\peedeef\licenses"
+          foreach ($f in "LICENSE", "THIRD_PARTY_NOTICES.txt", "LGPL-3.0.txt", "GPL-3.0.txt", "Python-LICENSE.txt", "PyInstaller-COPYING.txt", "BUNDLED_COMPONENTS.txt") {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "Missing $f in the build" }
+          }
+          Get-Content (Join-Path $dir "BUNDLED_COMPONENTS.txt")
+          # LGPL: Qt must stay as separate, replaceable DLLs in the one-folder build.
+          $qt = Get-ChildItem -Recurse "_packaging\output\dist\PeeDeeF\_internal" -Filter "Qt6Core.dll"
+          if (-not $qt) { throw "Qt6Core.dll is not a separate file in the build" }
+          Write-Host "Qt libraries at: $($qt[0].DirectoryName)"
       - name: Smoke test the built exe
         shell: pwsh
         run: |

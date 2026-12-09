@@ -1,0 +1,142 @@
+name: Release
+
+# Push a tag such as v0.8.0 on a commit that is on main to build, sign (when
+# signing is set up) and attach the installer to a DRAFT GitHub Release.
+# Nothing is public until the draft is published on the Releases page.
+#
+# Code signing uses Azure Artifact Signing. It runs only when the repository
+# variable ARTIFACT_SIGNING_ACCOUNT is set. Settings > Secrets and variables > Actions:
+#   Variables: ARTIFACT_SIGNING_ENDPOINT  (for example https://eus.codesigning.azure.net/)
+#              ARTIFACT_SIGNING_ACCOUNT   (the Artifact Signing account name)
+#              ARTIFACT_SIGNING_PROFILE   (the Public Trust certificate profile name)
+#   Secrets:   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+#              (an app registration with the "Artifact Signing Certificate Profile
+#              Signer" role on the account)
+# No keys or certificates live in the repository.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, sign and draft the release
+    runs-on: windows-latest
+    env:
+      SIGN: ${{ vars.ARTIFACT_SIGNING_ACCOUNT != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Check the tag matches the version and is on main
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (python -c "import peedeef; print(peedeef.__version__)").Trim()
+          if ("${{ github.ref_name }}" -ne "v$version") {
+            throw "Tag ${{ github.ref_name }} does not match __version__ $version"
+          }
+          git fetch origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Tagged commit is not on main. Release from main only." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build app
+        shell: pwsh
+        run: ./_packaging/build.ps1 -Stage app
+
+      - name: Sign PeeDeeF.exe
+        if: env.SIGN == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\_packaging\output\dist\PeeDeeF
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Build installer
+        shell: pwsh
+        run: ./_packaging/build.ps1 -Stage installer
+
+      - name: Sign installer
+        if: env.SIGN == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\_packaging\output
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Check signatures
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $files = @("_packaging\output\dist\PeeDeeF\PeeDeeF.exe") + (Get-ChildItem _packaging\output\PeeDeeF-Setup-*.exe).FullName
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f
+            Write-Host "$f : $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") { throw "$f is not validly signed" }
+          }
+
+      - name: Smoke test the built exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "_packaging\output\dist\PeeDeeF\PeeDeeF.exe" -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "PeeDeeF.exe exited early with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+
+      - name: Draft the GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $installer = "_packaging\output\PeeDeeF-Setup-$version.exe"
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          "$hash  PeeDeeF-Setup-$version.exe" | Out-File -Encoding ascii _packaging\output\SHA256SUMS.txt
+          $signed = if ($env:SIGN -eq "true") { "The installer is code signed." } else { "This build is NOT code signed, so Windows SmartScreen will warn before it runs." }
+          $notes = @"
+          PeeDeeF $version for Windows 10 and 11 (64-bit).
+
+          Download PeeDeeF-Setup-$version.exe below and run it. $signed
+
+          PeeDeeF is free software under the GNU AGPL v3 or later. The source code for this
+          release is the commit $env:GITHUB_SHA, also attached below as "Source code".
+          Third-party licenses are in THIRD_PARTY_NOTICES.txt in the install folder and in
+          Help > Licenses and Notices.
+
+          SHA-256 of the installer: $hash
+          "@
+          $notes = ($notes -split "`n" | ForEach-Object { $_.Trim() }) -join "`n"
+          gh release create "${{ github.ref_name }}" $installer _packaging\output\SHA256SUMS.txt `
+            --draft --verify-tag --title "PeeDeeF $version" --notes $notes
