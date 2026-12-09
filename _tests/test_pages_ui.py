@@ -327,3 +327,21 @@ def test_escape_cancels_thumbnail_drag(window_factory, tmp_path) -> None:
     assert not thumbs.dragging
     QTest.mouseRelease(thumbs.viewport(), Qt.MouseButton.LeftButton, pos=start + QPoint(0, 300))
     assert labels(w) == ["A1", "A2", "A3"]
+
+
+def test_page_box_up_arrow_goes_to_previous_page(window_factory, tmp_path) -> None:
+    from PySide6.QtWidgets import QAbstractSpinBox
+
+    w = window_factory()
+    w.open_path(make(tmp_path / "a.pdf", "A", 5), interactive=False)
+    w.go_to_page(2)
+    spin = w._page_spin
+    assert spin.value() == 3
+    spin.stepUp()
+    assert w.current_tab.session.current_page == 1 and spin.value() == 2
+    spin.stepDown()
+    spin.stepDown()
+    assert w.current_tab.session.current_page == 3
+    w.go_to_page(0)
+    assert not spin.stepEnabled() & QAbstractSpinBox.StepEnabledFlag.StepUpEnabled
+    assert spin.stepEnabled() & QAbstractSpinBox.StepEnabledFlag.StepDownEnabled

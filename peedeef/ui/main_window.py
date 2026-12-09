@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QFileDialog,
     QInputDialog,
@@ -98,6 +99,27 @@ def default_recovery_store() -> RecoveryStore:
     """Recovery folder under the user's local app data."""
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
     return RecoveryStore(Path(base or Path.home() / ".peedeef") / "recovery")
+
+
+class PageSpinBox(QSpinBox):
+    """Page number box whose arrows follow the page layout.
+
+    The up arrow (and Up key, and wheel up) goes to the page above, which
+    is the previous page, so the number goes down.
+    """
+
+    def stepBy(self, steps: int) -> None:  # noqa: N802 (Qt name)
+        """Invert the step so up means previous page."""
+        super().stepBy(-steps)
+
+    def stepEnabled(self) -> QAbstractSpinBox.StepEnabledFlag:  # noqa: N802 (Qt name)
+        """Up is available above page 1; down is available before the last page."""
+        flags = QAbstractSpinBox.StepEnabledFlag.StepNone
+        if self.value() > self.minimum():
+            flags |= QAbstractSpinBox.StepEnabledFlag.StepUpEnabled
+        if self.value() < self.maximum():
+            flags |= QAbstractSpinBox.StepEnabledFlag.StepDownEnabled
+        return flags
 
 
 class MainWindow(QMainWindow):
@@ -189,7 +211,7 @@ class MainWindow(QMainWindow):
         self.side_panel.delete_pages_requested.connect(self.delete_pages)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_panel)
 
-        self._page_spin = QSpinBox(self)
+        self._page_spin = PageSpinBox(self)
         self._page_spin.setMinimum(1)
         self._page_spin.setMaximum(1)
         self._page_spin.setKeyboardTracking(False)
