@@ -10,9 +10,9 @@ PeeDeeF is a free PDF reader, creator and editor for Windows 10 and 11.
 
 ## Download
 
-Get the latest installer from the [Releases page](https://github.com/skyjoe66/peedeef/releases).
-Run `PeeDeeF-Setup-<version>.exe`. It installs for your Windows account only and does not
-need administrator rights.
+Install PeeDeeF from the Microsoft Store (link coming with the first release). The Store keeps
+it up to date. The source code of every Store version is on the
+[Releases page](https://github.com/skyjoe66/peedeef/releases).
 
 ## License
 

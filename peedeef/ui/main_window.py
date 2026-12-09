@@ -48,6 +48,7 @@ from peedeef.core.editing import DEFAULT_FONT_SIZE, DEFAULT_LINE_WIDTH, PALETTE
 from peedeef.core.geometry import image_box
 from peedeef.core.layout import MARGIN_PX
 from peedeef.core.legal import COPYRIGHT, LICENSE_NAME, SOURCE_URL
+from peedeef.core.package_info import visible_path
 from peedeef.core.pages import SplitPart, format_page_ranges, safe_file_stem
 from peedeef.core.preferences import Preferences, open_zoom_level
 from peedeef.core.recovery import RecoveryStore
@@ -2176,7 +2177,7 @@ class MainWindow(QMainWindow):
             self.show_error("The error log is not running.")
             return
         self.log_folder.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.log_folder)))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(visible_path(self.log_folder))))
 
     def report_error(self, summary: str) -> None:
         """Tell the user an unexpected error happened. It is already in the log.

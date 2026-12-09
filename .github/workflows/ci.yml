@@ -81,6 +81,35 @@ jobs:
             throw "First copy did not receive the file"
           }
           Stop-Process -Id $first.Id
+      - name: Build the Store package (MSIX) and test-install it
+        shell: pwsh
+        run: |
+          # Placeholder identity, signed with a throwaway test certificate so this
+          # runner can install it. The Store upload is built by release.yml.
+          python _packaging/make_msix.py
+          $msix = (Get-ChildItem _packaging\output\PeeDeeF-*.msix).FullName
+          $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=PeeDeeF Test" `
+            -KeyUsage DigitalSignature -FriendlyName "PeeDeeF CI test" `
+            -CertStoreLocation "Cert:\CurrentUser\My" `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+          $pw = ConvertTo-SecureString -String "ci-test" -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath "$env:RUNNER_TEMP\test.pfx" -Password $pw | Out-Null
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\test.cer" | Out-Null
+          Import-Certificate -FilePath "$env:RUNNER_TEMP\test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+          & $signtool sign /fd SHA256 /f "$env:RUNNER_TEMP\test.pfx" /p ci-test $msix
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          Get-Process PeeDeeF -ErrorAction SilentlyContinue | Stop-Process
+          Add-AppxPackage -Path $msix
+          $pkg = Get-AppxPackage -Name PeeDeeF.Test
+          if (-not $pkg) { throw "MSIX did not install" }
+          Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!PeeDeeF"
+          Start-Sleep -Seconds 12
+          $running = Get-Process PeeDeeF -ErrorAction SilentlyContinue
+          if (-not $running) { throw "PeeDeeF did not start from the MSIX package" }
+          Write-Host "Running from: $($running[0].Path)"
+          $running | Stop-Process
+          Remove-AppxPackage -Package $pkg.PackageFullName
       - uses: actions/upload-artifact@v4
         with:
           name: PeeDeeF-installer

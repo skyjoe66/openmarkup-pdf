@@ -1,64 +1,71 @@
 # Releasing PeeDeeF
 
+PeeDeeF is distributed through the Microsoft Store as an MSIX package. The Store signs
+the package after certification, so users get no SmartScreen warning and there is no
+certificate to buy. The Inno Setup installer that CI builds is for testing builds only;
+it is unsigned and is not published.
+
 ## License obligations, in short
 
-PeeDeeF is AGPL-3.0-or-later because it links PyMuPDF/MuPDF (AGPL). Every public
-installer must come with:
+PeeDeeF is AGPL-3.0-or-later because it uses PyMuPDF/MuPDF (AGPL). For every version in
+the Store:
 
-- the source code of that exact version (the GitHub Release names the commit, and
-  GitHub attaches the source archive for the tag automatically);
-- LICENSE and the third-party notices. `_packaging/bundle_notices.py` runs inside the
-  PyInstaller spec, copies the texts into `_internal/peedeef/licenses`, writes
-  `BUNDLED_COMPONENTS.txt`, and **fails the build if a bundled package is not covered
-  in `licenses/THIRD_PARTY_NOTICES.txt`**. When adding a runtime dependency, add it to
-  the notices and to `COVERED` in that script, or exclude it in `peedeef.spec`;
-- Qt as separate, replaceable DLLs (LGPL). The one-folder build does this; CI checks
-  that `Qt6Core.dll` is a separate file. Do not switch to a one-file build.
+- the source code of that exact version must be available. The Release workflow drafts a
+  GitHub Release for each tag; GitHub attaches the tag's source archive. Publish it when
+  the Store version goes live, and keep the repository public;
+- LICENSE and the third-party notices ship inside the package.
+  `_packaging/bundle_notices.py` runs inside the PyInstaller spec, copies the texts into
+  `_internal/peedeef/licenses`, writes `BUNDLED_COMPONENTS.txt`, and **fails the build
+  if a bundled package is not covered in `licenses/THIRD_PARTY_NOTICES.txt`**. When adding
+  a runtime dependency, add it to the notices and to `COVERED` in that script, or exclude
+  it in `peedeef.spec`;
+- Qt stays as separate, replaceable DLLs (LGPL). The one-folder build does this, and CI
+  checks it. Do not switch to a one-file build.
 
-## Making a release
+## One-time Store setup (Joe)
+
+1. Create a free **Individual** developer account, starting at
+   <https://storedeveloper.microsoft.com> (other entry points can show the old paid flow).
+   Verification uses a government ID and a selfie taken on your phone.
+2. In Partner Center: Apps and games > New product > MSIX or PWA app, and reserve the
+   name **PeeDeeF**.
+3. Open the app > Product management > Product identity. Copy three values into
+   GitHub > skyjoe66/peedeef > Settings > Secrets and variables > Actions > Variables:
+   - `MSIX_IDENTITY_NAME` = Package/Identity/Name
+   - `MSIX_PUBLISHER` = Package/Identity/Publisher (starts with `CN=`)
+   - `MSIX_PUBLISHER_DISPLAY_NAME` = Package/Properties/PublisherDisplayName
+4. Make the repository public (Settings > General > Danger Zone > Change visibility).
+
+## Each release
 
 1. Bump `__version__` in `peedeef/__init__.py` on `dev`, get CI green, merge `dev` into `main`.
-2. Tag the merge commit on `main` and push the tag:
-   `git tag v0.8.0 && git push origin v0.8.0`
-3. The Release workflow checks the tag matches `__version__` and is on `main`, runs the
-   tests, builds, signs (when set up), and creates a **draft** release with the
-   installer and `SHA256SUMS.txt`.
-4. Review the draft on the Releases page and press Publish. Nothing is public before that.
+2. Tag the merge commit on `main` and push the tag, e.g. `v0.8.0`. (Or on GitHub:
+   Releases > Draft a new release > choose a new tag on `main`.)
+3. The Release workflow checks the tag, runs the tests, builds the MSIX with your Store
+   identity, and drafts the GitHub Release. Download the **PeeDeeF-store-package**
+   artifact from the workflow run page.
+4. Partner Center > the app > Start submission (or Update):
+   - Pricing and availability: Free.
+   - Properties: category Productivity; no personal data is collected or sent.
+   - Age ratings: complete the questionnaire.
+   - Packages: upload the `.msix` from step 3.
+   - Store listings: description, at least one screenshot, and the source code link
+     <https://github.com/skyjoe66/peedeef>.
+   - The `runFullTrust` capability needs a short reason, for example: "PeeDeeF is a
+     classic Windows desktop application packaged as MSIX; it opens, edits and saves
+     PDF files the user chooses."
+   - Submit. Certification usually takes a few business days.
+5. When the Store version is live, publish the draft GitHub Release. After the first
+   release, add the listing link as the `STORE_URL` repository variable so later release
+   notes link to it, and put it in README.md.
 
-## Code signing setup (Azure Artifact Signing)
+## What changes inside the Store version
 
-Signing in the Release workflow turns on by itself once the repository variable
-`ARTIFACT_SIGNING_ACCOUNT` exists. Until then releases are built unsigned and the
-release notes say so.
-
-1. Create an Azure account with pay-as-you-go billing. The billing account must be of
-   type **Individual**, and its legal name and address must match your government ID.
-2. Azure portal > Subscriptions > your subscription > Resource providers: register
-   **Microsoft.CodeSigning**.
-3. Create an **Artifact Signing account** (Basic tier, region East US). Note the account
-   name. East US's endpoint is `https://eus.codesigning.azure.net/`.
-4. On the account, give yourself the **Artifact Signing Identity Verifier** role
-   (Access control (IAM)). Then Identity validations > New identity > Public, choose
-   individual, enter your details exactly as on your ID, and finish the emailed
-   verification steps. Microsoft says this takes 1 to 30 business days.
-5. When validation shows Completed: Certificate profiles > Create > **Public Trust**,
-   pick the validation, and note the profile name.
-6. Microsoft Entra ID > App registrations > New registration (for example
-   "peedeef-github-signing"). Under Certificates & secrets create a client secret and
-   copy its value. Note the Application (client) ID and Directory (tenant) ID.
-7. On the Artifact Signing account > Access control (IAM), give that app the
-   **Artifact Signing Certificate Profile Signer** role.
-8. GitHub > skyjoe66/peedeef > Settings > Secrets and variables > Actions:
-   - Variables: `ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE`
-   - Secrets: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`
-
-The client secret expires (at most 24 months). Put a renewal reminder in your calendar;
-an expired secret makes the signing step fail, and the release will not be drafted.
-
-Signing does not remove the SmartScreen prompt on day one. Microsoft builds reputation
-for the signing identity over consecutive signed releases and downloads; keep signing
-every release with the same identity.
-
-Sources: [Microsoft code signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options),
-[Artifact Signing quickstart](https://learn.microsoft.com/azure/artifact-signing/quickstart),
-[artifact-signing-action](https://github.com/Azure/artifact-signing-action).
+- Files the app writes under `%LOCALAPPDATA%` (autosave recovery copies and logs) are
+  redirected by Windows into the package's own folder; Help > Open Log Folder opens the
+  redirected folder.
+- Default apps: the Store registers PeeDeeF for `.pdf`; File > Settings opens the
+  package's own Default apps page.
+- Uninstalling from Windows Settings removes everything the package added.
+- The PeeDeeF printer is not part of the Store version: adding a printer needs
+  administrator rights, which an MSIX install cannot ask for.

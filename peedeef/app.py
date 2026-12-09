@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication
 
 from peedeef import APP_NAME, __version__
 from peedeef.core import crashlog
+from peedeef.core.package_info import is_packaged
 from peedeef.engine.mupdf_engine import MuPdfEngine
 from peedeef.ui.main_window import ICON_PATH, MainWindow
 from peedeef.ui.single_instance import SingleInstance, absolute_paths
@@ -35,7 +36,9 @@ class _ErrorRelay(QObject):
 
 
 def _set_app_user_model_id() -> None:
-    if sys.platform == "win32":
+    # A Store (MSIX) install already has the package's ID; overriding it would
+    # split the running window from its Start menu tile.
+    if sys.platform == "win32" and not is_packaged():
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(  # type: ignore[attr-defined]
                 APP_USER_MODEL_ID
