@@ -114,12 +114,43 @@ class AnnotKind(StrEnum):
     STRIKEOUT = "strikeout"
     NOTE = "note"
     REDACT = "redaction"
+    TEXTBOX = "text box"
+    RECTANGLE = "rectangle"
+    LINE = "line"
+    ARROW = "arrow"
+    INK = "drawing"
+    IMAGE = "image"
     OTHER = "other"
+
+
+# Annotations the user can drag to a new spot, and those with a resize handle.
+MOVABLE_KINDS = frozenset(
+    {
+        AnnotKind.NOTE,
+        AnnotKind.TEXTBOX,
+        AnnotKind.RECTANGLE,
+        AnnotKind.LINE,
+        AnnotKind.ARROW,
+        AnnotKind.INK,
+        AnnotKind.IMAGE,
+    }
+)
+RESIZABLE_KINDS = frozenset({AnnotKind.TEXTBOX, AnnotKind.RECTANGLE, AnnotKind.IMAGE})
+# Shapes drawn by dragging from one point to another.
+SHAPE_KINDS = frozenset({AnnotKind.RECTANGLE, AnnotKind.LINE, AnnotKind.ARROW})
+
+Point = tuple[float, float]
 
 
 @dataclass(frozen=True, slots=True)
 class Annotation:
-    """An annotation on a page. ``id`` is stable for the life of the open file."""
+    """An annotation on a page. ``id`` is stable for the life of the open file.
+
+    ``color`` is the text colour for a text box and the line colour for
+    other types. ``strokes`` holds the drawn lines of a line, arrow or
+    drawing, in display coordinates (one list of points per stroke), so a
+    click can be tested against the line itself rather than its box.
+    """
 
     id: int
     page: int
@@ -129,6 +160,74 @@ class Annotation:
     contents: str
     author: str
     modified: str
+    font_size: float = 0.0
+    line_width: float = 0.0
+    strokes: tuple[tuple[Point, ...], ...] = ()
+
+
+class FieldKind(StrEnum):
+    """Form field types."""
+
+    TEXT = "text"
+    CHECKBOX = "checkbox"
+    RADIO = "radio"
+    COMBO = "dropdown"
+    LIST = "list"
+    BUTTON = "button"
+    SIGNATURE = "signature"
+    OTHER = "other"
+
+
+# Value of a checkbox or radio button that is not ticked.
+OFF = "Off"
+
+
+@dataclass(frozen=True, slots=True)
+class FormField:
+    """One form field widget on a page, in display coordinates.
+
+    A field can have several widgets (for example a radio group, or a name
+    repeated on every page); each widget is one ``FormField`` with its own
+    ``id`` and the shared ``name``.
+
+    Attributes:
+        id: Widget id, stable for the life of the open file.
+        page: 0-based page.
+        name: Full field name.
+        kind: Field type.
+        box: Widget area on the page.
+        value: Current value. Checkboxes and radio buttons hold ``on_value``
+            when ticked and ``OFF`` when not.
+        on_value: The value this checkbox or radio button takes when ticked.
+        choices: Options of a dropdown or list.
+        multiline: Text field that takes several lines.
+        read_only: The form does not allow changes to this field.
+        max_len: Most characters a text field takes (0 for no limit).
+        comb: Text field split into ``max_len`` equal boxes, one character each.
+        font_size: Text size in points (0 means fit to the field).
+        label: Help text the form gives for the field.
+
+    """
+
+    id: int
+    page: int
+    name: str
+    kind: FieldKind
+    box: Box
+    value: str
+    on_value: str = ""
+    choices: tuple[str, ...] = ()
+    multiline: bool = False
+    read_only: bool = False
+    max_len: int = 0
+    comb: bool = False
+    font_size: float = 0.0
+    label: str = ""
+
+    @property
+    def checked(self) -> bool:
+        """True if this checkbox or radio button is ticked."""
+        return self.value not in ("", OFF) and self.value == self.on_value
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,7 +291,7 @@ class PdfDocument(Protocol):
         ...
 
     def render_page(self, index: int, zoom: float) -> RenderedPage:
-        """Render page ``index`` at ``zoom`` (1.0 = 72 dpi)."""
+        """Render page ``index`` at ``zoom`` (1.0 = 72 dpi), with annotations and fields."""
         ...
 
     def words(self, index: int) -> list[Word]:
@@ -235,6 +334,68 @@ class PdfDocument(Protocol):
 
     def delete_annotation(self, index: int, annot_id: int) -> None:
         """Remove an annotation."""
+        ...
+
+    # ----- added content (each call is one undo step) -----
+
+    def add_text_box(
+        self, index: int, box: Box, text: str, font_size: float, color: Color, author: str
+    ) -> int:
+        """Add a text box showing ``text`` inside ``box``. Return its id."""
+        ...
+
+    def add_shape(
+        self,
+        index: int,
+        kind: AnnotKind,
+        start: Point,
+        end: Point,
+        color: Color,
+        width: float,
+        author: str,
+    ) -> int:
+        """Add a rectangle (corners ``start`` and ``end``), line or arrow. Return its id.
+
+        An arrow points at ``end``.
+        """
+        ...
+
+    def add_ink(
+        self, index: int, strokes: list[list[Point]], color: Color, width: float, author: str
+    ) -> int:
+        """Add a freehand drawing made of ``strokes``. Return its id."""
+        ...
+
+    def add_image(self, index: int, box: Box, image: bytes, author: str) -> int:
+        """Add a picture (PNG, JPEG and so on) filling ``box``. Return its id."""
+        ...
+
+    def move_annotation(self, index: int, annot_id: int, dx: float, dy: float) -> int:
+        """Shift an annotation by ``(dx, dy)`` points. Return its id, which may change."""
+        ...
+
+    def resize_annotation(self, index: int, annot_id: int, box: Box) -> int:
+        """Give a text box, rectangle or picture a new area. Return its id."""
+        ...
+
+    # ----- forms -----
+
+    @property
+    def has_form(self) -> bool:
+        """True if the document has fillable form fields."""
+        ...
+
+    def form_fields(self, index: int) -> list[FormField]:
+        """Form field widgets on page ``index``, in the form's tab order."""
+        ...
+
+    def set_field(self, index: int, field_id: int, value: str) -> list[int]:
+        """Set a form field (one undo step). Return the pages whose fields changed.
+
+        For a checkbox or radio button pass its ``on_value`` to tick it or
+        ``OFF`` to clear it; ticking a radio button clears the rest of its
+        group. Every widget of the same field shows the new value.
+        """
         ...
 
     # ----- redaction -----
