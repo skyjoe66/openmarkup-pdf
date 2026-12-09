@@ -2,15 +2,15 @@ from pathlib import Path
 
 import pytest
 
-from peedeef.engine.base import EngineError
-from peedeef.engine.mupdf_engine import MAX_RENDER_EDGE_PX, MuPdfEngine
+from openmarkup.engine.base import EngineError
+from openmarkup.engine.mupdf_engine import MAX_RENDER_EDGE_PX, MuPdfEngine
 
 
 def test_open_reports_pages_and_metadata(sample_pdf: Path) -> None:
     doc = MuPdfEngine().open(sample_pdf)
     assert doc.page_count == 3
     assert doc.path == sample_pdf
-    assert doc.metadata()["title"] == "PeeDeeF test document"
+    assert doc.metadata()["title"] == "OpenMarkup PDF test document"
     doc.close()
 
 

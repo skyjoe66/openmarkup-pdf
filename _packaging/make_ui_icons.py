@@ -1,4 +1,4 @@
-"""Generate PeeDeeF's toolbar and menu icons as SVG files.
+"""Generate OpenMarkup PDF's toolbar and menu icons as SVG files.
 
 The icons are original line drawings on a 20 x 20 grid with rounded
 1.5-unit strokes. They draw in ``currentColor``; the app swaps that for
@@ -10,7 +10,7 @@ Run from the repository root after changing a shape:
 
     python _packaging/make_ui_icons.py
 
-It rewrites ``peedeef/resources/icons/*.svg``. Commit the result.
+It rewrites ``openmarkup/resources/icons/*.svg``. Commit the result.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "peedeef" / "resources" / "icons"
+OUT = ROOT / "openmarkup" / "resources" / "icons"
 
 HIGHLIGHT = "#e0a800"
 DANGER = "#d64545"

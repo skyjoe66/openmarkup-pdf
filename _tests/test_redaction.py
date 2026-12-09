@@ -5,8 +5,8 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from peedeef.core.editing import Editor
-from peedeef.core.redaction import (
+from openmarkup.core.editing import Editor
+from openmarkup.core.redaction import (
     PATTERNS,
     RedactionRecord,
     Severity,
@@ -15,9 +15,9 @@ from peedeef.core.redaction import (
     find_term,
     verify,
 )
-from peedeef.core.selection import Selection
-from peedeef.engine.base import AnnotKind, ApplyOptions, Box, EngineError
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.core.selection import Selection
+from openmarkup.engine.base import AnnotKind, ApplyOptions, Box, EngineError
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 SECRET = "Margaret Holloway"
 

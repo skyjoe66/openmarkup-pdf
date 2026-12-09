@@ -5,9 +5,9 @@ from pathlib import Path
 import pymupdf
 from PySide6.QtCore import QPoint, Qt
 
-from peedeef.core.redaction import Severity
-from peedeef.engine.base import AnnotKind, ApplyOptions, Box
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.core.redaction import Severity
+from openmarkup.engine.base import AnnotKind, ApplyOptions, Box
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 NAME = "Theodora Quill"
 
@@ -120,7 +120,7 @@ def test_overwrite_original_with_redacted_copy(window_factory, tmp_path: Path) -
     assert w.save_as(path=src)
     assert w.session.document.path == src
     assert reports[0].passed
-    assert not list(tmp_path.glob("*.peedeef-tmp.pdf"))
+    assert not list(tmp_path.glob("*.openmarkup-tmp.pdf"))
     reopened = MuPdfEngine().open(src)
     assert NAME not in reopened.page_text(0)
     assert reopened.revision_count == 1
@@ -141,7 +141,7 @@ def test_undone_redaction_skips_verification(window_factory, tmp_path: Path) -> 
 
 def test_report_flags_a_bad_file(window_factory, tmp_path: Path) -> None:
     """If the saved file still had content, the report says FAIL."""
-    from peedeef.core.redaction import RedactionRecord, RemovedArea, verify
+    from openmarkup.core.redaction import RedactionRecord, RemovedArea, verify
 
     src = _pdf(tmp_path / "bad.pdf")
     doc = MuPdfEngine().open(src)

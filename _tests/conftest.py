@@ -17,7 +17,7 @@ def make_pdf(path: Path, pages: int = 3, password: str | None = None) -> Path:
     for i in range(pages):
         page = doc.new_page(width=612, height=792)
         page.insert_text((72, 72), f"Page {i + 1} of {pages}", fontsize=24)
-    doc.set_metadata({"title": "PeeDeeF test document", "author": "tests"})
+    doc.set_metadata({"title": "OpenMarkup PDF test document", "author": "tests"})
     if password:
         doc.save(
             str(path),
@@ -41,9 +41,9 @@ def settings(tmp_path: Path):  # noqa: ANN201
 @pytest.fixture
 def window_factory(qtbot, settings, tmp_path: Path):  # noqa: ANN001, ANN201
     """Create a shown MainWindow with isolated settings and recovery folder."""
-    from peedeef.core.recovery import RecoveryStore
-    from peedeef.engine.mupdf_engine import MuPdfEngine
-    from peedeef.ui.main_window import MainWindow
+    from openmarkup.core.recovery import RecoveryStore
+    from openmarkup.engine.mupdf_engine import MuPdfEngine
+    from openmarkup.ui.main_window import MainWindow
 
     def make(recovery_dir: Path | None = None) -> MainWindow:
         store = RecoveryStore(recovery_dir or tmp_path / "recovery")
@@ -71,7 +71,7 @@ def locked_pdf(tmp_path: Path) -> Path:
 
 
 def make_form_pdf(path: Path, *, xfa: bool = False, pages: int = 2) -> Path:
-    """Write a fillable form covering each field type PeeDeeF handles.
+    """Write a fillable form covering each field type OpenMarkup PDF handles.
 
     Page 1: text ``name``, multi-line ``address``, comb ``ssn`` (9 boxes),
     read-only ``office``, checkbox ``agree``, a three-button radio group

@@ -3,9 +3,9 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from peedeef.core.editing import GREEN
-from peedeef.engine.base import AnnotKind
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.core.editing import GREEN
+from openmarkup.engine.base import AnnotKind
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 
 def _pdf(path: Path, pages: int = 2) -> Path:

@@ -1,7 +1,7 @@
-# Build PeeDeeF on Windows: one-folder app with PyInstaller, then the installer.
+# Build OpenMarkup PDF on Windows: one-folder app with PyInstaller, then the installer.
 # Run from the repo root in an activated venv with requirements-dev.txt installed:
 #   powershell -ExecutionPolicy Bypass -File _packaging\build.ps1
-# CI runs the two stages separately so it can sign PeeDeeF.exe in between:
+# CI runs the two stages separately so it can sign OpenMarkupPDF.exe in between:
 #   build.ps1 -Stage app         PyInstaller only
 #   build.ps1 -Stage installer   Inno Setup only (expects the app stage output)
 param(
@@ -10,14 +10,14 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
-$version = (python -c "import peedeef; print(peedeef.__version__)").Trim()
+$version = (python -c "import openmarkup; print(openmarkup.__version__)").Trim()
 
 if ($Stage -in "all", "app") {
-    Write-Host "Building PeeDeeF $version (app)"
+    Write-Host "Building OpenMarkup PDF $version (app)"
     pyinstaller --noconfirm --clean `
         --distpath _packaging\output\dist `
         --workpath _packaging\output\build `
-        _packaging\peedeef.spec
+        _packaging\openmarkup.spec
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with code $LASTEXITCODE" }
 }
 
@@ -35,5 +35,5 @@ if ($Stage -in "all", "installer") {
 
     & $iscc "/DAppVersion=$version" _packaging\installer.iss
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with code $LASTEXITCODE" }
-    Write-Host "Installer: _packaging\output\PeeDeeF-Setup-$version.exe"
+    Write-Host "Installer: _packaging\output\OpenMarkupPDF-Setup-$version.exe"
 }

@@ -15,17 +15,17 @@ import pytest
 from conftest import make_pdf
 from pytestqt.qtbot import QtBot
 
-from peedeef.core import crashlog
-from peedeef.core.preferences import (
+from openmarkup.core import crashlog
+from openmarkup.core.preferences import (
     FIT_WIDTH_CAP,
     OpenZoom,
     Preferences,
     open_zoom_level,
 )
-from peedeef.ui import single_instance as si
+from openmarkup.ui import single_instance as si
 
 ROOT = Path(__file__).resolve().parent.parent
-RESOURCES = ROOT / "peedeef" / "resources"
+RESOURCES = ROOT / "openmarkup" / "resources"
 
 
 # ----- preferences -------------------------------------------------------------------------
@@ -77,7 +77,7 @@ def test_crash_log_records_unhandled_exception(tmp_path: Path) -> None:
     finally:
         log.shutdown()
     text = log.log_path.read_text(encoding="utf-8")
-    assert "PeeDeeF 9.9.9 starting" in text
+    assert "OpenMarkup PDF 9.9.9 starting" in text
     assert "ValueError: bad page" in text
     assert "Traceback" in text
     assert seen == ["ValueError: bad page"]
@@ -151,13 +151,15 @@ def test_absolute_paths(tmp_path: Path) -> None:
 
 
 def test_server_name_is_per_user() -> None:
-    assert si.server_name("PeeDeeF", "joe") != si.server_name("PeeDeeF", "ann")
-    assert si.server_name("PeeDeeF", "joe smith") == si.server_name("PeeDeeF", "joe smith")
-    assert " " not in si.server_name("PeeDeeF", "joe smith")
+    assert si.server_name("OpenMarkupPDF", "joe") != si.server_name("OpenMarkupPDF", "ann")
+    assert si.server_name("OpenMarkupPDF", "joe smith") == si.server_name(
+        "OpenMarkupPDF", "joe smith"
+    )
+    assert " " not in si.server_name("OpenMarkupPDF", "joe smith")
 
 
 def _unique_app() -> str:
-    return f"PeeDeeFTest{uuid.uuid4().hex[:8]}"
+    return f"OpenMarkupPDFTest{uuid.uuid4().hex[:8]}"
 
 
 def test_second_launch_hands_files_to_first(qtbot: QtBot, tmp_path: Path) -> None:
@@ -173,7 +175,7 @@ def test_second_launch_hands_files_to_first(qtbot: QtBot, tmp_path: Path) -> Non
     script = (
         "import sys, json\n"
         "from PySide6.QtCore import QCoreApplication\n"
-        "from peedeef.ui import single_instance as si\n"
+        "from openmarkup.ui import single_instance as si\n"
         "app = QCoreApplication([])\n"
         "inst = si.SingleInstance(sys.argv[1], __import__('pathlib').Path(sys.argv[2]))\n"
         "assert not inst.acquire()\n"
@@ -284,7 +286,7 @@ def test_fit_page(qtbot: QtBot, window_factory, sample_pdf) -> None:
 
 
 def test_settings_dialog_returns_edits(qtbot: QtBot) -> None:
-    from peedeef.ui.settings_dialog import SettingsDialog
+    from openmarkup.ui.settings_dialog import SettingsDialog
 
     dialog = SettingsDialog(Preferences(author="joe"), lambda: None)
     qtbot.addWidget(dialog)
@@ -318,7 +320,7 @@ def test_window_geometry_restored(qtbot: QtBot, window_factory) -> None:
 
 
 def test_icon_files_have_every_size() -> None:
-    data = (RESOURCES / "peedeef.ico").read_bytes()
+    data = (RESOURCES / "openmarkup.ico").read_bytes()
     reserved, kind, count = struct.unpack_from("<HHH", data, 0)
     assert (reserved, kind) == (0, 1)
     sizes = set()
@@ -331,4 +333,4 @@ def test_icon_files_have_every_size() -> None:
         assert data[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
         assert offset + length <= len(data)
     assert {16, 24, 32, 48, 256} <= sizes
-    assert (RESOURCES / "peedeef.png").read_bytes()[:4] == b"\x89PNG"
+    assert (RESOURCES / "openmarkup.png").read_bytes()[:4] == b"\x89PNG"

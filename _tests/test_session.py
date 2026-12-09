@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from peedeef.core.session import MAX_ZOOM, MIN_ZOOM, DocumentSession
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.core.session import MAX_ZOOM, MIN_ZOOM, DocumentSession
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 
 def _session(path: Path) -> DocumentSession:
@@ -36,7 +36,7 @@ def test_fit_width(sample_pdf: Path) -> None:
 
 def test_title_prefers_metadata(sample_pdf: Path) -> None:
     s = _session(sample_pdf)
-    assert s.title == "PeeDeeF test document"
+    assert s.title == "OpenMarkup PDF test document"
     s.close()
 
 

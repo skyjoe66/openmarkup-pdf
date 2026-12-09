@@ -5,9 +5,9 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from peedeef.core.editing import BLACK, NAVY, RED, Editor
-from peedeef.engine.base import AnnotKind, Box, EngineError
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.core.editing import BLACK, NAVY, RED, Editor
+from openmarkup.engine.base import AnnotKind, Box, EngineError
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 
 def _blank(path: Path, rotate: int = 0) -> Path:

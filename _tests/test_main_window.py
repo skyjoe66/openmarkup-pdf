@@ -17,7 +17,7 @@ def test_opens_pdf(qtbot: QtBot, window_factory, sample_pdf: Path) -> None:
     assert w.open_path(sample_pdf, interactive=False)
     assert w.session is not None and w.session.current_page == 0
     assert w.page_view is not None and w.page_view.has_page()
-    assert "PeeDeeF test document" in w.windowTitle()
+    assert "OpenMarkup PDF test document" in w.windowTitle()
 
 
 def test_page_navigation(qtbot: QtBot, window_factory, sample_pdf: Path) -> None:

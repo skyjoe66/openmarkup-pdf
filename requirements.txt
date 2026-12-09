@@ -1,5 +1,5 @@
-# Runtime dependencies for PeeDeeF.
-# PyMuPDF is AGPL-3.0, so PeeDeeF is released under AGPL-3.0-or-later (LICENSE).
+# Runtime dependencies for OpenMarkup PDF.
+# PyMuPDF is AGPL-3.0, so OpenMarkup PDF is released under AGPL-3.0-or-later (LICENSE).
 # Held at 1.27.2.3: PyMuPDF 2.x (MuPDF 1.28) shifts text that follows a
 # redaction inside a TJ array left by one glyph. test_redaction.py guards this.
 pymupdf==1.27.2.3

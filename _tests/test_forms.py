@@ -8,9 +8,9 @@ import pypdfium2 as pdfium
 import pytest
 from conftest import make_form_pdf, make_pdf
 
-from peedeef.core.editing import Editor
-from peedeef.engine.base import OFF, EngineError, FieldKind, FormField
-from peedeef.engine.mupdf_engine import MuPdfDocument, MuPdfEngine
+from openmarkup.core.editing import Editor
+from openmarkup.engine.base import OFF, EngineError, FieldKind, FormField
+from openmarkup.engine.mupdf_engine import MuPdfDocument, MuPdfEngine
 
 
 def _fields(doc: MuPdfDocument) -> dict[str, list[FormField]]:

@@ -1,4 +1,4 @@
-"""Annotations PeeDeeF writes must be readable by other PDF engines.
+"""Annotations OpenMarkup PDF writes must be readable by other PDF engines.
 
 pikepdf wraps qpdf (a strict PDF parser); pypdfium2 wraps PDFium, the PDF
 engine in Google Chrome. Both are test-only dependencies.
@@ -11,10 +11,10 @@ import pymupdf
 import pypdfium2
 import pypdfium2.raw as pdfium_c
 
-from peedeef.core.editing import Editor
-from peedeef.core.selection import Selection
-from peedeef.engine.base import AnnotKind
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.core.editing import Editor
+from openmarkup.core.selection import Selection
+from openmarkup.engine.base import AnnotKind
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 
 def _annotated(tmp_path: Path) -> Path:

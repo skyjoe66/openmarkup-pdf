@@ -1,5 +1,5 @@
-from peedeef.core.render_cache import RenderCache
-from peedeef.engine.base import RenderedPage
+from openmarkup.core.render_cache import RenderCache
+from openmarkup.engine.base import RenderedPage
 
 
 def _page(n: int) -> RenderedPage:

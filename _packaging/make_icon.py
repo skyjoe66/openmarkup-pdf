@@ -1,4 +1,4 @@
-"""Draw the PeeDeeF icon and write it as .ico and .png.
+"""Draw the OpenMarkup PDF icon and write it as .ico and .png.
 
 The design is original: a white page with a folded corner on a teal rounded
 square. On the page, grey text lines, one yellow highlighted line and one
@@ -7,7 +7,7 @@ lines so the highlight and the bar stay readable.
 
 Run from the repo root after changing the design, then commit the output:
     python _packaging/make_icon.py
-Writes peedeef/resources/peedeef.ico (16 to 256 px) and peedeef.png (256 px).
+Writes openmarkup/resources/openmarkup.ico (16 to 256 px) and openmarkup.png (256 px).
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from PySide6.QtGui import (  # noqa: E402
 )
 
 ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
-OUT_DIR = Path(__file__).resolve().parent.parent / "peedeef" / "resources"
+OUT_DIR = Path(__file__).resolve().parent.parent / "openmarkup" / "resources"
 
 TEAL_TOP = QColor("#14918a")
 TEAL_BOTTOM = QColor("#0b5563")
@@ -138,9 +138,9 @@ def main() -> int:
     _app = QGuiApplication.instance() or QGuiApplication(sys.argv)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     pngs = [(size, png_bytes(draw(size))) for size in ICO_SIZES]
-    (OUT_DIR / "peedeef.ico").write_bytes(ico_bytes(pngs))
-    (OUT_DIR / "peedeef.png").write_bytes(pngs[-1][1])
-    print(f"Wrote {OUT_DIR / 'peedeef.ico'} and peedeef.png")
+    (OUT_DIR / "openmarkup.ico").write_bytes(ico_bytes(pngs))
+    (OUT_DIR / "openmarkup.png").write_bytes(pngs[-1][1])
+    print(f"Wrote {OUT_DIR / 'openmarkup.ico'} and openmarkup.png")
     return 0
 
 

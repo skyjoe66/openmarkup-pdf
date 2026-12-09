@@ -8,11 +8,11 @@ from conftest import make_form_pdf, make_pdf
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
-from peedeef.core.editing import GREEN, RED
-from peedeef.core.printing import Sizing
-from peedeef.engine.base import AnnotKind, FieldKind
-from peedeef.ui.page_view import PageView, Tool
-from peedeef.ui.printing import PrintSettings
+from openmarkup.core.editing import GREEN, RED
+from openmarkup.core.printing import Sizing
+from openmarkup.engine.base import AnnotKind, FieldKind
+from openmarkup.ui.page_view import PageView, Tool
+from openmarkup.ui.printing import PrintSettings
 
 
 def _open(window_factory, path: Path):  # noqa: ANN001, ANN202
@@ -264,7 +264,7 @@ def test_print_to_pdf_file(window_factory, tmp_path: Path) -> None:
 
 
 def test_print_dialog_reads_choices(qtbot) -> None:  # noqa: ANN001
-    from peedeef.ui.printing import PrintDialog
+    from openmarkup.ui.printing import PrintDialog
 
     dialog = PrintDialog(10, 4, selected=[1, 2, 3])
     qtbot.addWidget(dialog)

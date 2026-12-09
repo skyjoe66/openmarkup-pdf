@@ -5,9 +5,9 @@ from pathlib import Path
 import pymupdf
 from PySide6.QtCore import QPoint, Qt
 
-from peedeef.core.pages import SplitPart
-from peedeef.engine.base import AnnotKind, ApplyOptions, Box, PageSize
-from peedeef.ui.page_dialogs import (
+from openmarkup.core.pages import SplitPart
+from openmarkup.engine.base import AnnotKind, ApplyOptions, Box, PageSize
+from openmarkup.ui.page_dialogs import (
     CombineDialog,
     InsertDialog,
     MoveDialog,
@@ -102,7 +102,7 @@ def test_thumbnail_drop_moves_pages(window_factory, qtbot, tmp_path) -> None:
 
 
 def test_move_dialog_hook(window_factory, tmp_path) -> None:
-    from peedeef.ui.page_dialogs import MoveRequest
+    from openmarkup.ui.page_dialogs import MoveRequest
 
     w = window_factory()
     w.open_path(make(tmp_path / "a.pdf", "A", 4), interactive=False)
@@ -194,7 +194,7 @@ def test_save_after_delete_rewrites_file_in_place(window_factory, tmp_path) -> N
     assert saved.page_count == 2 and saved.version_count <= 1
     assert b"A2 text" not in saved.tobytes(expand=True)
     assert not w.current_tab.session.editor.dirty
-    assert not list(tmp_path.glob("*peedeef-tmp*"))
+    assert not list(tmp_path.glob("*openmarkup-tmp*"))
 
 
 def test_page_tools_blocked_until_redaction_saved(window_factory, tmp_path) -> None:

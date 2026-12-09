@@ -7,10 +7,10 @@ from conftest import make_form_pdf, make_pdf
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu, QToolBar, QToolButton
 
-from peedeef.engine.base import OFF, AnnotKind, Box
-from peedeef.ui.command_bar import Mode
-from peedeef.ui.icons import icon, icon_names
-from peedeef.ui.page_view import Tool
+from openmarkup.engine.base import OFF, AnnotKind, Box
+from openmarkup.ui.command_bar import Mode
+from openmarkup.ui.icons import icon, icon_names
+from openmarkup.ui.page_view import Tool
 
 
 def _open(window_factory, path: Path):  # noqa: ANN001, ANN202
@@ -245,7 +245,7 @@ def test_find_selected_words(window_factory, sample_pdf: Path) -> None:
     view = w.current_tab.page_view
     view.select_all()
     words = view.words(0)
-    from peedeef.core.selection import Selection
+    from openmarkup.core.selection import Selection
 
     view._selection = Selection((0, 0), (0, 1))  # "Page 1"
     item = next(a for a in w.page_menu().actions() if a.text().startswith("Find "))
@@ -305,7 +305,7 @@ def test_change_markup_keeps_note_and_color(window_factory, sample_pdf: Path) ->
     w = _open(window_factory, sample_pdf)
     w.prompt_text = lambda _title, _initial: "keep me"
     view = w.current_tab.page_view
-    from peedeef.core.selection import Selection
+    from openmarkup.core.selection import Selection
 
     view._selection = Selection((0, 0), (0, 3))
     w.note_on_selection()
@@ -327,7 +327,7 @@ def test_change_markup_keeps_note_and_color(window_factory, sample_pdf: Path) ->
 def test_copy_marked_text(window_factory, sample_pdf: Path) -> None:
     w = _open(window_factory, sample_pdf)
     view = w.current_tab.page_view
-    from peedeef.core.selection import Selection
+    from openmarkup.core.selection import Selection
 
     view._selection = Selection((0, 0), (0, 1))
     w.markup(AnnotKind.HIGHLIGHT)

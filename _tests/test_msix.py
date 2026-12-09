@@ -24,14 +24,14 @@ def test_store_version_ends_in_zero() -> None:
 
 def test_manifest_uses_partner_center_identity() -> None:
     env = {
-        "MSIX_IDENTITY_NAME": "12345JoeCaridi.PeeDeeF",
+        "MSIX_IDENTITY_NAME": "12345JoeCaridi.OpenMarkupPDF",
         "MSIX_PUBLISHER": 'CN="ABCD-1234"',
         "MSIX_PUBLISHER_DISPLAY_NAME": "Joe Caridi",
     }
     root = ET.fromstring(make_msix.manifest("0.7.2", env))
     ident = root.find("m:Identity", NS)
     assert ident is not None
-    assert ident.get("Name") == "12345JoeCaridi.PeeDeeF"
+    assert ident.get("Name") == "12345JoeCaridi.OpenMarkupPDF"
     assert ident.get("Publisher") == 'CN="ABCD-1234"'
     assert ident.get("Version") == "0.7.2.0"
     assert "runFullTrust" in make_msix.manifest("0.7.2", env)
@@ -41,7 +41,7 @@ def test_manifest_uses_partner_center_identity() -> None:
 def test_manifest_placeholder_identity() -> None:
     root = ET.fromstring(make_msix.manifest("0.7.2", {}))
     ident = root.find("m:Identity", NS)
-    assert ident is not None and ident.get("Name") == "PeeDeeF.Test"
+    assert ident is not None and ident.get("Name") == "OpenMarkupPDF.Test"
 
 
 def test_assets_have_required_sizes(qapp, tmp_path: Path) -> None:  # noqa: ANN001
@@ -52,14 +52,21 @@ def test_assets_have_required_sizes(qapp, tmp_path: Path) -> None:  # noqa: ANN0
 
 
 def test_visible_path_maps_local_app_data_into_the_package(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
-    from peedeef.core.package_info import visible_path
+    from openmarkup.core.package_info import visible_path
 
     local = tmp_path / "Local"
     monkeypatch.setenv("LOCALAPPDATA", str(local))
-    logs = local / "PeeDeeF" / "PeeDeeF" / "logs"
+    logs = local / "OpenMarkupPDF" / "OpenMarkupPDF" / "logs"
     assert visible_path(logs, family="") == logs
     redirected = (
-        local / "Packages" / "Fam_123" / "LocalCache" / "Local" / "PeeDeeF" / "PeeDeeF" / "logs"
+        local
+        / "Packages"
+        / "Fam_123"
+        / "LocalCache"
+        / "Local"
+        / "OpenMarkupPDF"
+        / "OpenMarkupPDF"
+        / "logs"
     )
     redirected.mkdir(parents=True)
     assert visible_path(logs, family="Fam_123") == redirected
@@ -68,6 +75,6 @@ def test_visible_path_maps_local_app_data_into_the_package(tmp_path: Path, monke
 
 
 def test_not_packaged_in_tests() -> None:
-    from peedeef.core.package_info import is_packaged
+    from openmarkup.core.package_info import is_packaged
 
     assert is_packaged() is False
