@@ -13,7 +13,7 @@ VERSION = re.search(
 ).group(1)
 
 
-def version_info():
+def version_info(description="PeeDeeF PDF reader and editor", name="PeeDeeF"):
     """Windows file version resource, shown in the exe's Properties > Details."""
     if sys.platform != "win32":
         return None
@@ -22,10 +22,10 @@ def version_info():
     parts = tuple(int(p) for p in (VERSION.split(".") + ["0", "0", "0"])[:4])
     strings = [
         vi.StringStruct("CompanyName", "PeeDeeF"),
-        vi.StringStruct("FileDescription", "PeeDeeF PDF reader and editor"),
+        vi.StringStruct("FileDescription", description),
         vi.StringStruct("FileVersion", VERSION),
-        vi.StringStruct("InternalName", "PeeDeeF"),
-        vi.StringStruct("OriginalFilename", "PeeDeeF.exe"),
+        vi.StringStruct("InternalName", name),
+        vi.StringStruct("OriginalFilename", f"{name}.exe"),
         vi.StringStruct("ProductName", "PeeDeeF"),
         vi.StringStruct("ProductVersion", VERSION),
     ]
@@ -81,10 +81,37 @@ exe = EXE(
     icon=str(ICON),
 )
 
+# Printer helper: runs in the background and opens what is printed to the
+# "PeeDeeF" printer. Standard library only, so it stays small in memory.
+helper_a = Analysis(
+    [str(ROOT / "peedeef" / "printmon.py")],
+    pathex=[str(ROOT)],
+    binaries=[],
+    datas=[],
+    hiddenimports=[],
+    excludes=EXCLUDES + ["PySide6", "pymupdf", "fitz"],
+    noarchive=False,
+)
+helper_pyz = PYZ(helper_a.pure)
+helper_exe = EXE(
+    helper_pyz,
+    helper_a.scripts,
+    [],
+    exclude_binaries=True,
+    name="PeeDeeFPrint",
+    console=False,
+    upx=False,
+    version=version_info("PeeDeeF printer helper", "PeeDeeFPrint"),
+    icon=str(ICON),
+)
+
 coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
+    helper_exe,
+    helper_a.binaries,
+    helper_a.datas,
     strip=False,
     upx=False,
     name="PeeDeeF",
