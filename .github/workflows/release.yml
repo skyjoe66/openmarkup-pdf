@@ -92,7 +92,7 @@ jobs:
           Install OpenMarkup PDF from $store.
 
           OpenMarkup PDF is free software under the GNU AGPL v3 or later. This release is the
-          source code of the Store version $version: commit $env:GITHUB_SHA, attached below
+          source code of the Store version ${version}: commit $env:GITHUB_SHA, attached below
           as "Source code". Build steps are in README.md. Third-party licenses are in
           licenses/THIRD_PARTY_NOTICES.txt and in the app under Help > Licenses and Notices.
           "@
