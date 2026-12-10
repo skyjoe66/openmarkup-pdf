@@ -12,7 +12,7 @@ for more details. You should have received a copy of it along with this
 program (LICENSE). If not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "0.7.5"
+__version__ = "0.9.0"
 # The name people see: title bars, dialogs, About, the Store listing.
 APP_NAME = "OpenMarkup PDF"
 # The name Windows and Qt use where a space is unsafe: settings, data folder,

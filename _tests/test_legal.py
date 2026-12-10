@@ -38,7 +38,16 @@ def test_notices_cover_every_allowed_bundle_component() -> None:
     notices = (ROOT / "licenses" / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
     words = {"pymupdf": "PyMuPDF", "pyside6-essentials": "PySide6", "shiboken6": "Shiboken6"}
     for dist in COVERED:
+        if dist.startswith("winrt-") or dist == "typing-extensions":
+            assert "PyWinRT" in notices and "typing_extensions" in notices
+            continue
         assert words.get(dist, "PyInstaller") in notices
+    # Every Windows-only package in requirements.txt is covered too.
+    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        if line.startswith("winrt-"):
+            name = line.split("==")[0].lower().replace(".", "-").replace("_", "-")
+            assert name in COVERED, name
+    assert "tessdata_fast" in notices
     assert COPYRIGHT in notices
     assert SOURCE_URL in notices
 

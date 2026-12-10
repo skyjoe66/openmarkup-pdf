@@ -21,3 +21,6 @@ _packaging/output/
 .idea/
 Thumbs.db
 desktop.ini
+
+# Recognition language data: downloaded by _packaging/fetch_tessdata.py
+openmarkup/resources/tessdata/

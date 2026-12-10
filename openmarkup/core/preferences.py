@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
+from openmarkup.core.ocr_languages import language_string, parse_codes
+
 # On open with OpenZoom.FIT_WIDTH_CAPPED, zoom to fit the page width, but no larger than this.
 FIT_WIDTH_CAP = 1.5
 AUTOSAVE_CHOICES = (0, 1, 2, 5, 10, 15)  # minutes; 0 turns autosave off
@@ -70,6 +72,11 @@ class Preferences:
     autosave_minutes: int = DEFAULT_AUTOSAVE_MINUTES
     highlight_fields: bool = True
     restore_window: bool = True
+    # Text recognition: languages as Tesseract codes joined by "+", whether new
+    # scans are recognized right away, and whether scanned files offer it.
+    ocr_languages: str = "eng"
+    ocr_new_scans: bool = True
+    ocr_offer: bool = True
 
     @classmethod
     def load(cls, store: SettingsStore, default_author: str) -> Preferences:
@@ -88,6 +95,11 @@ class Preferences:
             autosave_minutes=minutes,
             highlight_fields=_as_bool(store.value("highlight_fields", "true"), True),
             restore_window=_as_bool(store.value("restore_window", "true"), True),
+            ocr_languages=language_string(
+                parse_codes(str(store.value("ocr_languages", "eng") or "eng"))
+            ),
+            ocr_new_scans=_as_bool(store.value("ocr_new_scans", "true"), True),
+            ocr_offer=_as_bool(store.value("ocr_offer", "true"), True),
         )
 
     def save(self, store: SettingsStore) -> None:
@@ -97,6 +109,9 @@ class Preferences:
         store.setValue("autosave_minutes", str(self.autosave_minutes))
         store.setValue("highlight_fields", "true" if self.highlight_fields else "false")
         store.setValue("restore_window", "true" if self.restore_window else "false")
+        store.setValue("ocr_languages", self.ocr_languages)
+        store.setValue("ocr_new_scans", "true" if self.ocr_new_scans else "false")
+        store.setValue("ocr_offer", "true" if self.ocr_offer else "false")
 
 
 def open_zoom_level(

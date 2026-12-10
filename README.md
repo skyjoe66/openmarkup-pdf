@@ -7,6 +7,8 @@ OpenMarkup PDF is a free PDF reader, creator and editor for Windows 10 and 11.
 - Redact: remove text, images and drawings for good, then check the saved file
 - Insert, delete, move, rotate, extract and split pages; combine PDFs and pictures into a new PDF
 - Add text boxes, shapes, drawings and pictures; fill in PDF forms; print
+- Scan pages from any Windows (WIA) scanner into a new PDF or an open one
+- Recognize text on scanned pages (OCR, English and Spanish built in, more to download) so it can be searched, selected, redacted and edited
 
 ## Download
 
@@ -37,8 +39,10 @@ You need Windows, Python 3.13 and [Inno Setup 6](https://jrsoftware.org/isinfo.p
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
+python _packaging\fetch_tessdata.py         # English + Spanish OCR files (checked by hash)
 pytest -q                                    # tests
-python -m openmarkup                            # run from source
+python -m openmarkup                         # run from source
+python -m openmarkup --fake-scanner          # try the Scan dialog without a scanner
 powershell -ExecutionPolicy Bypass -File _packaging\build.ps1   # app + installer
 ```
 

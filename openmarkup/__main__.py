@@ -1,7 +1,7 @@
-"""Allow ``python -m openmarkup``."""
+"""Allow ``python -m openmarkup`` (also how a source checkout starts OCR helpers)."""
 
 import sys
 
-from openmarkup.app import main
+from openmarkup.launcher import main
 
 sys.exit(main(sys.argv))

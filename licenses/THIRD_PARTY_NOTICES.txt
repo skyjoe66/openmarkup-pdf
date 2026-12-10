@@ -134,6 +134,28 @@ https://jrsoftware.org . Inno Setup's license allows free distribution
 of installers built with it.
 
 
+6. PyWinRT  (scanner access on Windows)
+---------------------------------------
+Copyright (c) Microsoft Corporation. All rights reserved.
+Copyright (c) 2021-2026 David Lechner.   https://github.com/pywinrt/pywinrt
+License: MIT (text below). Packages: winrt-runtime and the winrt-Windows.*
+namespace packages for Devices.Scanners, Devices.Enumeration, Foundation,
+Foundation.Collections, Storage and Storage.Streams. PyWinRT uses
+typing_extensions, Copyright (c) Python Software Foundation, under the Python
+Software Foundation License (see Python-LICENSE.txt).
+
+
+7. Tesseract language data  (text recognition)
+----------------------------------------------
+The text recognition engine (Tesseract, with Leptonica) is part of MuPDF; see
+section 1. The English and Spanish language files (eng.traineddata and
+spa.traineddata, in "_internal\openmarkup\resources\tessdata") come from the
+tessdata_fast collection, release 4.1.0, Copyright (c) Google Inc. and the
+Tesseract contributors, https://github.com/tesseract-ocr/tessdata_fast .
+License: Apache License 2.0 (see Apache-2.0.txt). Other languages you choose in
+Settings are downloaded from the same release and carry the same license.
+
+
 Permissive license texts
 ========================
 

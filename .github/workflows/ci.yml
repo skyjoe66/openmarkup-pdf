@@ -19,6 +19,8 @@ jobs:
       - name: Qt runtime libraries
         run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
       - run: pip install -r requirements-dev.txt
+      - name: Recognition language files (pinned hashes)
+        run: python _packaging/fetch_tessdata.py
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy
@@ -36,6 +38,8 @@ jobs:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements-dev.txt
+      - name: Recognition language files (pinned hashes)
+        run: python _packaging/fetch_tessdata.py
       - run: pytest -q
         env:
           QT_QPA_PLATFORM: offscreen
@@ -63,6 +67,14 @@ jobs:
           Start-Sleep -Seconds 8
           if ($p.HasExited) { throw "OpenMarkupPDF.exe exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id
+      - name: Self-test scanning and text recognition in the built exe
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "self-test-exe.json"
+          $p = Start-Process -FilePath "_packaging\output\dist\OpenMarkupPDF\OpenMarkupPDF.exe" `
+            -ArgumentList "--self-test", "`"$report`"" -PassThru -Wait
+          Get-Content $report
+          if ($p.ExitCode -ne 0) { throw "Self-test failed with code $($p.ExitCode)" }
       - name: Smoke test single window (second launch hands its file to the first)
         shell: pwsh
         run: |
@@ -109,6 +121,21 @@ jobs:
           if (-not $running) { throw "OpenMarkup PDF did not start from the MSIX package" }
           Write-Host "Running from: $($running[0].Path)"
           $running | Stop-Process
+          # Scanning (Windows Runtime scanner API) and recognition inside the
+          # package, where Store users run them.
+          $report = Join-Path $env:RUNNER_TEMP "self-test-msix.json"
+          $exe = Join-Path $pkg.InstallLocation "OpenMarkupPDF.exe"
+          Invoke-CommandInDesktopPackage -PackageFamilyName $pkg.PackageFamilyName `
+            -AppId OpenMarkupPDF -Command $exe -Args "--self-test `"$report`""
+          $deadline = (Get-Date).AddSeconds(90)
+          while (-not (Test-Path $report) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (-not (Test-Path $report)) { throw "The packaged self-test wrote no report" }
+          Start-Sleep -Seconds 1
+          Get-Content $report
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          if (-not $r.packaged) { throw "Self-test did not run inside the package" }
+          if (-not $r.scanner_ok) { throw "Scanner API failed in the package: $($r.scanner_error)" }
+          if (-not $r.ocr_ok) { throw "Text recognition failed in the package: $($r.ocr_error)" }
           Remove-AppxPackage -Package $pkg.PackageFullName
       - uses: actions/upload-artifact@v4
         with:

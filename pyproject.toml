@@ -29,6 +29,11 @@ ignore_missing_imports = true
 # Its bundled hints miss the PDF_* constants, which are set at import time.
 follow_imports = "skip"
 
+# PyWinRT is installed on Windows only.
+[[tool.mypy.overrides]]
+module = ["winrt", "winrt.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["_tests"]
 pythonpath = ["."]

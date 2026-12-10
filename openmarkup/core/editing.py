@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from openmarkup.core.ocr import scanned_clear_box
 from openmarkup.core.redaction import Match, RedactionRecord, RemovedArea, capture
 from openmarkup.core.selection import Selection
 from openmarkup.engine.base import (
@@ -19,6 +20,8 @@ from openmarkup.engine.base import (
     PageSize,
     PdfDocument,
     Point,
+    ScannedLineEdit,
+    TextLayer,
     Word,
 )
 
@@ -252,6 +255,32 @@ class Editor:
         """Insert PDF and picture files at page ``at``. Return pages added."""
         self._before_page_edit()
         return self._doc.insert_files(paths, at)
+
+    def insert_scans(self, paths: list[Path], at: int, dpi: int, lossless: bool = False) -> int:
+        """Insert scanned pictures as paper-sized pages at ``at``. Return pages added."""
+        self._before_page_edit()
+        return self._doc.insert_scans(paths, at, dpi, lossless)
+
+    # ----- text recognition (OCR) ---------------------------------------------
+
+    def add_text_layers(self, layers: dict[int, TextLayer]) -> list[int]:
+        """Lay recognized text over pages (one undo step). Return the pages changed."""
+        self._before_page_edit()
+        self._doc.add_text_layers(layers)
+        return sorted(layers)
+
+    def edit_scanned_line(self, page: int, line: Box, old_text: str, new_text: str) -> None:
+        """Replace a recognized line on a scanned page with ``new_text`` (one undo step).
+
+        The old line is removed for real, pixels and hidden text, and the new
+        text is written in the line's own colours at about its size.
+        """
+        self._before_page_edit()
+        clear = scanned_clear_box(line)
+        background, color = self._doc.sample_colors(page, clear)
+        self._doc.replace_scanned_text(
+            page, ScannedLineEdit(line, clear, old_text, new_text, color, background)
+        )
 
     def extract_pages(self, pages: list[int]) -> bytes:
         """Copy pages into a new PDF and return its bytes. The document is unchanged."""

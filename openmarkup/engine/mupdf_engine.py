@@ -29,9 +29,12 @@ from openmarkup.engine.base import (
     FormField,
     OutlineItem,
     PageSize,
+    PageTextInfo,
     Point,
     RedactionArea,
     RenderedPage,
+    ScannedLineEdit,
+    TextLayer,
     Word,
     is_image_file,
 )
@@ -288,6 +291,79 @@ def _merge_toc(doc: pymupdf.Document, rows: list[list[Any]], after_page: int) ->
     merged = [_toc_entry(lvl, title, pg, dest) for lvl, title, pg, dest in own]
     merged[position:position] = rows
     doc.set_toc(merged)
+
+
+# Scanned pictures in colour or grey are stored as JPEG at this quality.
+SCAN_JPEG_QUALITY = 85
+_JPEG_SUFFIXES = frozenset({".jpg", ".jpeg"})
+# Edit scanned text: never shrink replacement text below this share of its size.
+MIN_TEXT_SHRINK = 0.7
+# Capital height of Helvetica as a share of the font size.
+HELV_CAP_HEIGHT = 0.72
+# A replacement line's font size stays within these multiples of the line's height.
+SCANNED_SIZE_RANGE = (0.8, 1.6)
+
+
+def _scanned_font_size(line: Box, old_text: str) -> float:
+    """Font size that makes ``old_text`` as wide as the recognized line.
+
+    The width of the old words is a better guide than the line's height, which
+    changes with descenders (g, p, y). The result is kept near the height.
+    """
+    height = line.y1 - line.y0
+    low, high = height * SCANNED_SIZE_RANGE[0], height * SCANNED_SIZE_RANGE[1]
+    at_one = pymupdf.get_text_length(old_text.strip(), fontname="helv", fontsize=1.0)
+    size = (line.x1 - line.x0) / at_one if at_one > 0 else height
+    return max(4.0, min(high, max(low, size)))
+
+
+def _scan_page_data(path: Path, lossless: bool) -> tuple[bytes, int, int]:
+    """Return (picture bytes to embed, width px, height px) for one scanned picture."""
+    if not path.is_file():
+        raise EngineError(f"Scanned picture not found: {path}")
+    try:
+        raw = path.read_bytes()
+        pix = pymupdf.Pixmap(raw)
+    except Exception as exc:
+        raise EngineError(f"Could not read the scanned picture {path.name}: {exc}") from exc
+    width, height = int(pix.width), int(pix.height)
+    suffix = path.suffix.lower()
+    if suffix in _JPEG_SUFFIXES or (lossless and suffix in (".png", ".tif", ".tiff")):
+        return raw, width, height
+    if pix.alpha:
+        pix = pymupdf.Pixmap(pix, 0)  # drop transparency; scans have none worth keeping
+    if pix.colorspace is not None and pix.colorspace.n not in (1, 3):
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+    if lossless:
+        return bytes(pix.tobytes("png")), width, height
+    return bytes(pix.tobytes("jpeg", jpg_quality=SCAN_JPEG_QUALITY)), width, height
+
+
+def _insert_scan_pages(
+    target: pymupdf.Document, paths: list[Path], at: int, dpi: int, lossless: bool
+) -> int:
+    """Add one page per scanned picture at ``at``, sized from ``dpi``. Return pages added."""
+    if dpi <= 0:
+        raise EngineError(f"Scan resolution must be positive, got {dpi}")
+    count = 0
+    for path in paths:
+        data, width, height = _scan_page_data(path, lossless)
+        try:
+            page = target.new_page(at + count, width=width * 72.0 / dpi, height=height * 72.0 / dpi)
+            page.insert_image(page.rect, stream=data)
+        except Exception as exc:
+            raise EngineError(f"Could not add the scanned page {path.name}: {exc}") from exc
+        count += 1
+    return count
+
+
+def _luminance(rgb: tuple[float, float, float]) -> float:
+    return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2] if ordered else 1.0
 
 
 class MuPdfDocument:
@@ -1187,6 +1263,181 @@ class MuPdfDocument:
                     count += 1
             return count
 
+    # ----- text recognition (OCR) ---------------------------------------------------
+
+    def page_text_info(self, index: int) -> PageTextInfo:
+        """Count visible, unreadable and invisible characters, and image cover."""
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            page = self._doc[index]
+            flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+            raw = page.get_text("dict", flags=flags, textpage=_textpage(page, flags))
+            chars = broken = hidden = 0
+            for block in raw.get("blocks", []):
+                for line in block.get("lines", []):
+                    for span in line.get("spans", []):
+                        text = str(span.get("text", ""))
+                        solid = sum(1 for c in text if not c.isspace())
+                        if int(span.get("alpha", 255)) == 0:
+                            hidden += solid
+                            continue
+                        bad = text.count("\ufffd")
+                        broken += bad
+                        chars += solid - bad
+            area = abs(page.rect)
+            covered = 0.0
+            if area > 0:
+                # Image blocks, in display coordinates. (Page.get_image_info
+                # would write to a rotated page, which the undo journal refuses.)
+                images = pymupdf.TEXT_PRESERVE_IMAGES
+                for block in page.get_text("blocks", textpage=_textpage(page, images)):
+                    if int(block[6]) != 1:
+                        continue
+                    rect = pymupdf.Rect(block[:4]) & page.rect
+                    if not rect.is_empty:
+                        covered += abs(rect)
+            cover = min(1.0, covered / area) if area > 0 else 0.0
+            return PageTextInfo(
+                chars=chars, broken_chars=broken, hidden_chars=hidden, image_cover=cover
+            )
+
+    def ocr_snapshot(self) -> bytes:
+        """Return the document as it is now, for the OCR helpers to render."""
+        with ENGINE_LOCK:
+            self._check_open()
+            return bytes(self._doc.tobytes())
+
+    def add_text_layers(self, layers: dict[int, TextLayer]) -> None:
+        """Lay each page's invisible recognized text over it (one undo step).
+
+        MuPDF cannot journal content copied in from another document, so this
+        is a copy step, like a page insert.
+        """
+        if not layers:
+            raise EngineError("No recognized text to add")
+        with ENGINE_LOCK:
+            self._check_open()
+            for index in layers:
+                self._check_index(index)
+            with self._new_generation() as copy:
+                for index in sorted(layers):
+                    layer = layers[index]
+                    try:
+                        src = pymupdf.open("pdf", layer.pdf)
+                    except Exception as exc:
+                        raise EngineError(
+                            f"Recognized text for page {index + 1} is unreadable: {exc}"
+                        ) from exc
+                    try:
+                        page = copy[index]
+                        # The layer is sized like the page as shown; place it on
+                        # the unrotated page and turn it the same way the page is.
+                        box = page.cropbox
+                        target = pymupdf.Rect(0, 0, box.width, box.height)
+                        turn = (int(page.rotation) + layer.turn) % 360
+                        page.show_pdf_page(target, src, 0, rotate=turn, overlay=True)
+                    except Exception as exc:
+                        raise EngineError(
+                            f"Could not add recognized text to page {index + 1}: {exc}"
+                        ) from exc
+                    finally:
+                        src.close()
+
+    def sample_colors(self, index: int, box: Box) -> tuple[Color, Color]:
+        """Background from the box's edge pixels; text from its darker pixels."""
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            zoom = 2.0
+            page = self._doc[index]
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False, annots=False)
+        x0 = max(0, int(box.x0 * zoom))
+        y0 = max(0, int(box.y0 * zoom))
+        x1 = min(int(pix.width) - 1, int(box.x1 * zoom))
+        y1 = min(int(pix.height) - 1, int(box.y1 * zoom))
+        if x1 <= x0 or y1 <= y0:
+            return (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)
+
+        def rgb(x: int, y: int) -> tuple[float, float, float]:
+            r, g, b = pix.pixel(x, y)[:3]
+            return (r / 255, g / 255, b / 255)
+
+        step = max(1, (x1 - x0) // 60)
+        edge = [rgb(x, y) for x in range(x0, x1 + 1, step) for y in (y0, y1)]
+        edge += [rgb(x, y) for y in range(y0, y1 + 1, max(1, (y1 - y0) // 10)) for x in (x0, x1)]
+        background = (
+            _median([c[0] for c in edge]),
+            _median([c[1] for c in edge]),
+            _median([c[2] for c in edge]),
+        )
+        limit = _luminance(background) - 0.3
+        dark = [
+            c
+            for y in range(y0, y1 + 1, max(1, (y1 - y0) // 20))
+            for x in range(x0, x1 + 1, step)
+            if _luminance(c := rgb(x, y)) < limit
+        ]
+        if not dark:
+            return background, (0.0, 0.0, 0.0)
+        text = (
+            _median([c[0] for c in dark]),
+            _median([c[1] for c in dark]),
+            _median([c[2] for c in dark]),
+        )
+        return background, text
+
+    def replace_scanned_text(self, index: int, edit: ScannedLineEdit) -> None:
+        """Clear ``edit.clear`` for real (pixels and hidden text), then write the new text."""
+        clear, line = edit.clear, edit.line
+        if clear.x1 - clear.x0 < 1 or clear.y1 - clear.y0 < 1:
+            raise EngineError("The area to edit is too small")
+        with ENGINE_LOCK:
+            self._check_open()
+            self._check_index(index)
+            with self._new_generation() as copy:
+                page = copy[index]
+                try:
+                    page.add_redact_annot(self._page_rect(page, clear), fill=edit.background)
+                    page.apply_redactions(
+                        images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                        graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                        text=pymupdf.PDF_REDACT_TEXT_REMOVE,
+                    )
+                except Exception as exc:
+                    raise EngineError(f"Could not clear the line: {exc}") from exc
+                text = edit.new_text.strip()
+                if not text:
+                    return
+                fontsize = _scanned_font_size(line, edit.old_text)
+                width = clear.x1 - clear.x0
+                needed = pymupdf.get_text_length(text, fontname="helv", fontsize=fontsize)
+                if needed > width:
+                    fontsize = max(fontsize * MIN_TEXT_SHRINK, fontsize * width / needed)
+                # The recognized box starts at the tops of the capitals.
+                baseline = pymupdf.Point(line.x0, line.y0 + HELV_CAP_HEIGHT * fontsize)
+                try:
+                    page.insert_text(
+                        baseline * page.derotation_matrix,
+                        text,
+                        fontsize=fontsize,
+                        fontname="helv",
+                        color=edit.color,
+                        rotate=int(page.rotation),
+                    )
+                except Exception as exc:
+                    raise EngineError(f"Could not write the new text: {exc}") from exc
+
+    def insert_scans(self, paths: list[Path], at: int, dpi: int, lossless: bool = False) -> int:
+        """Insert scanned pictures as paper-sized pages at ``at`` (one undo step)."""
+        if not paths:
+            raise EngineError("No scanned pages to insert")
+        with ENGINE_LOCK:
+            self._check_open()
+            at = max(0, min(at, int(self._doc.page_count)))
+            with self._new_generation() as copy:
+                return _insert_scan_pages(copy, paths, at, dpi, lossless)
+
     @property
     def revision_count(self) -> int:
         """Saved revisions in the file; above 1 means it has incremental updates."""
@@ -1509,6 +1760,19 @@ class MuPdfEngine:
         with ENGINE_LOCK:
             doc = pymupdf.open()
             doc.new_page(width=size.width, height=size.height)
+        return MuPdfDocument(doc, None)
+
+    def from_scans(self, paths: list[Path], dpi: int, lossless: bool = False) -> MuPdfDocument:
+        """Create an unsaved document from scanned pictures, one paper-sized page each."""
+        if not paths:
+            raise EngineError("No scanned pages")
+        with ENGINE_LOCK:
+            doc = pymupdf.open()
+            try:
+                _insert_scan_pages(doc, paths, 0, dpi, lossless)
+            except Exception:
+                doc.close()
+                raise
         return MuPdfDocument(doc, None)
 
     def combine(self, paths: list[Path]) -> MuPdfDocument:

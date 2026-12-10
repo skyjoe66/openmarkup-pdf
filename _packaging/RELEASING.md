@@ -39,7 +39,7 @@ the Store:
 ## Each release
 
 1. Bump `__version__` in `openmarkup/__init__.py` on `dev`, get CI green, merge `dev` into `main`.
-2. Tag the merge commit on `main` and push the tag, e.g. `v0.8.0`. (Or on GitHub:
+2. Tag the merge commit on `main` and push the tag, e.g. `v1.0.0` (the first Store release). (Or on GitHub:
    Releases > Draft a new release > choose a new tag on `main`.)
 3. The Release workflow checks the tag, runs the tests, builds the MSIX with your Store
    identity, and drafts the GitHub Release. Download the **OpenMarkupPDF-store-package**
