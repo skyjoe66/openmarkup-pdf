@@ -7,7 +7,7 @@ import io
 from pathlib import Path
 
 import pytest
-from conftest import make_pdf, make_scan_pdf
+from conftest import make_pdf, make_scan_pdf, scan_page_png
 from PySide6.QtCore import QPoint, Qt
 
 from openmarkup.core import ocr_languages
@@ -182,10 +182,19 @@ def test_recognize_waits_for_saved_redaction(window_factory, tmp_path) -> None:
 
 
 def fake_outcome(tmp_path: Path, count: int) -> ScanOutcome:
-    scanner = FakeScanner(feeder_pages=count)
-    settings = ScanSettings(ScanSource.FEEDER, ColorMode.GRAY, 100, False)
+    """Scanned pages as the Scan dialog hands them over.
+
+    Drawn with PyMuPDF, not the pretend scanner: Qt's headless mode on Windows
+    has no fonts, so its text would come out as boxes that OCR cannot read.
+    """
+    settings = ScanSettings(ScanSource.FEEDER, ColorMode.GRAY, 200, False)
     folder = tmp_path / "scan"
-    pages = scanner.scan("fake", settings, folder, lambda: False)
+    folder.mkdir()
+    pages = []
+    for number in range(1, count + 1):
+        path = folder / f"page-{number}.png"
+        path.write_bytes(scan_page_png((f"Scanned page {number} for the test of the scanner",)))
+        pages.append(path)
     return ScanOutcome(pages=pages, settings=settings, folder=folder)
 
 
