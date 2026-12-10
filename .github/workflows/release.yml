@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag such as v0.8.0 on a commit that is on main. This workflow:
+# Push a tag such as v1.0.0 on a commit that is on main. This workflow:
 #   1. checks the tag matches __version__ and is on main, and runs the tests;
 #   2. builds the Microsoft Store package (MSIX) with the identity Partner Center
 #      assigned, and keeps it as the "OpenMarkupPDF-store-package" artifact of this run,

@@ -229,7 +229,9 @@ class ScanDialog(QDialog):
         failed: Callable[[str, bool], None],
         busy: bool = True,
     ) -> _Task:
-        task = _Task(call, done, failed, busy, self)
+        # No Qt parent: the dialog's list holds the only reference, so Python
+        # frees the finished thread object exactly once (no deleteLater).
+        task = _Task(call, done, failed, busy)
         task.ended.connect(self._task_ended)
         self._tasks.append(task)
         if busy:
@@ -247,7 +249,6 @@ class ScanDialog(QDialog):
         if task.busy and self._task is task:
             self._task = None
             self.progress.hide()
-        task.deleteLater()
         if error:
             task.on_failed(error, cancelled)
         else:
