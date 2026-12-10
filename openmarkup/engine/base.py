@@ -92,6 +92,59 @@ class OutlineItem:
 
 Color = tuple[float, float, float]  # RGB, each 0.0 to 1.0
 
+
+@dataclass(frozen=True, slots=True)
+class PageTextInfo:
+    """What a page holds, for deciding whether it needs text recognition (OCR).
+
+    Attributes:
+        chars: Visible characters other than spaces.
+        broken_chars: Characters that cannot be read (Unicode replacement marks).
+        hidden_chars: Invisible characters, as left by OCR in scanned PDFs.
+        image_cover: Share of the page area covered by images, 0.0 to 1.0.
+
+    """
+
+    chars: int
+    broken_chars: int
+    hidden_chars: int
+    image_cover: float
+
+
+@dataclass(frozen=True, slots=True)
+class ScannedLineEdit:
+    """One recognized line to replace on a scanned page.
+
+    ``line`` bounds the recognized words; ``clear`` is the (larger) area wiped
+    clean. ``old_text`` sizes the new text so it matches the scan.
+    """
+
+    line: Box
+    clear: Box
+    old_text: str
+    new_text: str
+    color: Color
+    background: Color
+
+
+@dataclass(frozen=True, slots=True)
+class TextLayer:
+    """Recognized text for one page, ready to lay over it.
+
+    Attributes:
+        pdf: A one-page PDF holding only invisible text, sized like the page
+            as displayed, turned by ``turn``.
+        turn: Degrees (0, 90, 180 or 270) the page picture was turned
+            clockwise before it was read, because its text ran sideways.
+        words: Number of words recognized.
+
+    """
+
+    pdf: bytes
+    turn: int = 0
+    words: int = 0
+
+
 # Picture files that can become PDF pages (lower-case suffixes).
 IMAGE_SUFFIXES = frozenset(
     {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".jxr", ".pnm", ".psd"}
@@ -519,6 +572,40 @@ class PdfDocument(Protocol):
         """
         ...
 
+    # ----- text recognition (OCR) -----
+
+    def page_text_info(self, index: int) -> PageTextInfo:
+        """Describe page ``index``'s text and images (see ``core.ocr``)."""
+        ...
+
+    def ocr_snapshot(self) -> bytes:
+        """Return the document as PDF bytes for the OCR helper processes to read."""
+        ...
+
+    def add_text_layers(self, layers: dict[int, TextLayer]) -> None:
+        """Lay recognized text over pages, as one undo step. Keys are page indexes."""
+        ...
+
+    def sample_colors(self, index: int, box: Box) -> tuple[Color, Color]:
+        """Return (background, text) colours of a scanned area on page ``index``."""
+        ...
+
+    def replace_scanned_text(self, index: int, edit: ScannedLineEdit) -> None:
+        """Remove everything in ``edit.clear`` (pixels and text), fill it, write the new text.
+
+        One undo step. Used to edit a recognized line on a scanned page.
+        """
+        ...
+
+    def insert_scans(self, paths: list[Path], at: int, dpi: int, lossless: bool = False) -> int:
+        """Insert scanned pictures as pages sized to the paper, at ``at`` (one undo step).
+
+        ``dpi`` is the scan resolution, which gives the paper size. Colour and
+        grey pictures are stored as JPEG unless ``lossless`` (black and white
+        scans) keeps the file's own compression. Return the number of pages added.
+        """
+        ...
+
     @property
     def revision_count(self) -> int:
         """Number of saved revisions in the file (1 means no incremental updates)."""
@@ -588,6 +675,13 @@ class PdfEngine(Protocol):
 
     def new_document(self, size: PageSize = LETTER) -> PdfDocument:
         """Create an unsaved document with one blank page."""
+        ...
+
+    def from_scans(self, paths: list[Path], dpi: int, lossless: bool = False) -> PdfDocument:
+        """Create an unsaved document with one page per scanned picture, sized to the paper.
+
+        See ``PdfDocument.insert_scans`` for ``dpi`` and ``lossless``.
+        """
         ...
 
     def combine(self, paths: list[Path]) -> PdfDocument:

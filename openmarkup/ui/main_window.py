@@ -120,6 +120,7 @@ from openmarkup.ui.page_dialogs import (
 from openmarkup.ui.page_view import PageView, Tool
 from openmarkup.ui.printing import PrintDialog, PrintSettings, make_printer, print_pages
 from openmarkup.ui.redaction_dialogs import ApplyDialog, FindMarkDialog, ReportDialog
+from openmarkup.ui.scan_ocr import ScanOcr
 from openmarkup.ui.settings_dialog import SettingsDialog
 from openmarkup.ui.side_panel import PAGE_ROLE, SidePanel
 
@@ -138,6 +139,8 @@ TOOL_HINTS = {
     Tool.ARROW: "Drag to draw an arrow; it points where you let go. Esc when done.",
     Tool.INK: "Draw with the mouse. Press Enter or pick another tool to finish the drawing.",
     Tool.IMAGE: "Click to place the picture, or drag a box for it. Esc when done.",
+    Tool.EDIT_SCANNED: "Click a line of recognized text on a scanned page to change it. "
+    "Esc when done.",
 }
 
 ZOOM_PRESETS = (50, 75, 100, 125, 150, 200, 300)
@@ -347,6 +350,7 @@ class MainWindow(QMainWindow):
         self._zoom_label.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
         self._build_actions()
+        layout.insertWidget(1, self.ocr.notice)
         self._zoom_label.setMenu(self._zoom_menu())
         self._build_menus()
         self._build_toolbar()
@@ -472,7 +476,9 @@ class MainWindow(QMainWindow):
         self.act_arrow = self._tool_button("&Arrow", None, Tool.ARROW)
         self.act_ink = self._tool_button("&Draw", "Ctrl+Shift+W", Tool.INK)
         self.act_image = self._tool_button("&Picture...", None, Tool.IMAGE)
+        self.ocr = ScanOcr(self)
         self._tool_actions = {
+            Tool.EDIT_SCANNED: self.ocr.act_edit_scanned,
             Tool.SELECT: self.act_select,
             Tool.NOTE: self.act_note,
             Tool.REDACT: self.act_redact_area,
@@ -653,7 +659,7 @@ class MainWindow(QMainWindow):
     def _build_menus(self) -> None:
         bar = self.menuBar()
         file_menu = bar.addMenu("&File")
-        file_menu.addActions([self.act_new, self.act_combine, self.act_open])
+        file_menu.addActions([self.act_new, self.act_combine, self.ocr.act_scan_new, self.act_open])
         self.recent_menu = QMenu("Open &Recent", self)
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         file_menu.addMenu(self.recent_menu)
@@ -697,6 +703,8 @@ class MainWindow(QMainWindow):
 
         tools_menu = bar.addMenu("&Tools")
         tools_menu.addActions(list(self.mode_actions.values()))
+        tools_menu.addSeparator()
+        tools_menu.addActions([self.ocr.act_recognize, self.ocr.act_edit_scanned])
         tools_menu.addSeparator()
         comment_menu = tools_menu.addMenu("&Comment")
         comment_menu.addActions(
@@ -810,6 +818,8 @@ class MainWindow(QMainWindow):
             ]
         )
         ab.addSeparator()
+        ab.addActions([self.ocr.act_recognize, self.ocr.act_edit_scanned])
+        ab.addSeparator()
         ab.addAction(color)
         ab.addSeparator()
         self._width_item = ab.addWidget(self.width_spin)
@@ -833,7 +843,7 @@ class MainWindow(QMainWindow):
         pb = self._new_bar("Pages", "ModeStrip")
         pb.addActions([self.act_rotate_left, self.act_rotate_right])
         pb.addSeparator()
-        pb.addActions([self.act_insert_blank, self.act_insert_file])
+        pb.addActions([self.act_insert_blank, self.act_insert_file, self.ocr.act_scan_insert])
         pb.addSeparator()
         pb.addActions([self.act_move_pages, self.act_extract, self.act_split])
         pb.addSeparator()
@@ -856,7 +866,7 @@ class MainWindow(QMainWindow):
     def _add_page_actions(self, menu: QMenu) -> None:
         menu.addActions([self.act_rotate_left, self.act_rotate_right])
         menu.addSeparator()
-        menu.addActions([self.act_insert_blank, self.act_insert_file])
+        menu.addActions([self.act_insert_blank, self.act_insert_file, self.ocr.act_scan_insert])
         menu.addActions([self.act_move_pages, self.act_extract, self.act_split])
         menu.addSeparator()
         menu.addAction(self.act_add_bookmark)
@@ -1057,6 +1067,7 @@ class MainWindow(QMainWindow):
         view.annotation_selected.connect(lambda _a: self._update_controls())
         view.annotation_activated.connect(self.edit_annotation_text)
         view.note_requested.connect(self._place_note)
+        view.scanned_text_clicked.connect(self.ocr.edit_scanned_at)
         view.area_marked.connect(self._mark_area)
         view.context_requested.connect(self._show_context_menu)
         view.shape_drawn.connect(self._add_shape)
@@ -1086,6 +1097,7 @@ class MainWindow(QMainWindow):
         )
         tab.show_document()
         self._on_tab_changed(index)
+        self.ocr.check_document(tab)
         if view.has_form:
             self.statusBar().showMessage(
                 "This PDF has form fields. Click a shaded field to fill it; Tab moves to the next.",
@@ -1172,6 +1184,7 @@ class MainWindow(QMainWindow):
             self.setWindowTitle(APP_NAME)
         self._update_controls()
         self._refresh_marks_notice()
+        self.ocr.update_controls()
 
     # ----- recent files ------------------------------------------------------------
 
@@ -2198,6 +2211,7 @@ class MainWindow(QMainWindow):
         self._refresh_titles()
         self._update_controls()
         self._refresh_marks_notice()
+        self.ocr.check_document(tab)
 
     def _page_edit(self, tab: DocumentTab, action: Callable[[], object]) -> bool:
         """Run a page edit with a wait cursor; show any error. Return True on success."""
@@ -2820,6 +2834,7 @@ class MainWindow(QMainWindow):
             self._page_total.setText(" of 0 ")
             self._zoom_label.setText("100%")
         self._page_spin.blockSignals(False)
+        self.ocr.update_controls()
 
     # ----- drag and drop --------------------------------------------------------------------
 
@@ -2912,13 +2927,14 @@ class MainWindow(QMainWindow):
         for tab in self._tabs():
             tab.session.editor.author = prefs.author
         self._apply_autosave_interval()
+        self.ocr.refresh()
         if self.act_highlight_fields.isChecked() != prefs.highlight_fields:
             self.act_highlight_fields.setChecked(prefs.highlight_fields)
             self._toggle_field_highlight()
 
     def show_settings(self) -> None:
         """Show the Settings dialog and apply the result."""
-        dialog = SettingsDialog(self.prefs, self.open_log_folder, self)
+        dialog = SettingsDialog(self.prefs, self.open_log_folder, self, self.ocr.language_dir)
         if dialog.exec() == SettingsDialog.DialogCode.Accepted:
             self.apply_preferences(dialog.preferences())
             self.statusBar().showMessage("Settings saved.", 4000)

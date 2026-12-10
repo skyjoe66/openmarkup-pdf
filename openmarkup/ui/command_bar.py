@@ -70,6 +70,7 @@ TOOL_MODES = {
     Tool.ARROW: Mode.ADD,
     Tool.INK: Mode.ADD,
     Tool.IMAGE: Mode.ADD,
+    Tool.EDIT_SCANNED: Mode.ADD,
 }
 
 # Tools whose strokes use the line width box, and the one that uses the text size box.

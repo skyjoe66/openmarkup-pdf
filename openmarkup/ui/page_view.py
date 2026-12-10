@@ -94,6 +94,7 @@ class Tool(StrEnum):
     ARROW = "arrow"
     INK = "draw"
     IMAGE = "image"
+    EDIT_SCANNED = "edit scanned text"
 
 
 # Tools that draw a box or line by dragging.
@@ -134,6 +135,7 @@ class PageView(QAbstractScrollArea):
     annotation_selected = Signal(object)  # Annotation | None
     annotation_activated = Signal(object)  # Annotation double-clicked
     note_requested = Signal(int, float, float)  # page, x, y in page points
+    scanned_text_clicked = Signal(int, float, float)  # page, x, y in page points
     area_marked = Signal(int, object)  # page, Box in page points (redact area mode)
     context_requested = Signal(QPoint)  # global position for a context menu
     shape_drawn = Signal(int, object, object, object)  # page, AnnotKind, start, end points
@@ -772,6 +774,11 @@ class PageView(QAbstractScrollArea):
             if hit is not None:
                 self.note_requested.emit(*hit)
             return
+        if tool == Tool.EDIT_SCANNED:
+            hit = self._page_point(point)
+            if hit is not None:
+                self.scanned_text_clicked.emit(*hit)
+            return
         if tool in _BAND_TOOLS:
             hit = self._page_point(point)
             self._band = (hit[0], hit[1], hit[2], hit[1], hit[2]) if hit is not None else None
@@ -874,6 +881,8 @@ class PageView(QAbstractScrollArea):
     def _cursor_at(self, point: QPoint) -> Qt.CursorShape:
         if self._tool == Tool.NOTE:
             return Qt.CursorShape.CrossCursor
+        if self._tool == Tool.EDIT_SCANNED:
+            return Qt.CursorShape.IBeamCursor
         selected = self._selected_annot
         if (
             selected is not None

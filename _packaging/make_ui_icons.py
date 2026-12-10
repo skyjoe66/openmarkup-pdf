@@ -107,6 +107,18 @@ ICONS: dict[str, str] = {
     "bookmark": "<path d='M-5 -7h10v14l-5 -4l-5 4z'/>",
     "delete": f"<path d='M-6 -4h12M-4 -4v10h8v-10M-2 -7h4' stroke='{DANGER}'/>",
     "close": "<path d='M-4 -4l8 8M4 -4l-8 8'/>",
+    # Scanning and text recognition
+    "scan": ("<path d='M-8 1h16v5h-16z'/><path d='M-6 1l4 -7h9'/><path d='M-5 3.5h4'/>"),
+    "scan_insert": (
+        "<path d='M-8 2h11v5h-11z'/><path d='M-6 2l3 -6h5'/><path d='M7 -6v6M4 -3h6'/>"
+    ),
+    "ocr": (
+        "<path d='M-8 -4v-4h4M4 -8h4v4M8 4v4h-4M-4 8h-4v-4'/><path d='M-4 3l4 -7l4 7M-2.5 0.5h5'/>"
+    ),
+    "edit_scanned": (
+        "<path d='M-8 -4v-4h4M4 -8h4v4M-4 8h-4v-4'/>"
+        "<path d='M-4 -3h7M-4 0h4'/><path d='M1 7l1 -3l5 -5l2 2l-5 5z'/>"
+    ),
     # Modes
     "mode_read": (
         "<path d='M0 -5C-3 -7 -6 -7 -8 -6V6C-6 5 -3 5 0 7C3 5 6 5 8 6V-6C6 -7 3 -7 0 -5z'/>"

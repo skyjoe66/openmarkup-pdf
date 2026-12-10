@@ -8,6 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, SPECPATH)
 from bundle_notices import notice_entries  # noqa: E402
+from fetch_tessdata import ensure_bundled  # noqa: E402
+
+# The English and Spanish recognition files ship inside the app. They are not
+# in git; fetch (or re-check) them against their pinned hashes before bundling.
+ensure_bundled()
 
 ROOT = Path(SPECPATH).parent
 ICON = ROOT / "openmarkup" / "resources" / "openmarkup.ico"
@@ -65,7 +70,7 @@ EXCLUDES = [
 ]
 
 a = Analysis(
-    [str(ROOT / "openmarkup" / "app.py")],
+    [str(ROOT / "openmarkup" / "launcher.py")],
     pathex=[str(ROOT)],
     binaries=[],
     # Window and taskbar icon, loaded at run time from openmarkup/resources.
@@ -76,8 +81,9 @@ a = Analysis(
 )
 # Keep out files PyInstaller can pick up from whatever else is on the build
 # machine's PATH (on GitHub runners: MySQL's OpenSSL, Java's runtime DLLs):
-# - Qt's TLS backends. OpenMarkup PDF makes no network connections; QtNetwork is only
-#   used for the local single-window socket. The OpenSSL backend would drag in
+# - Qt's TLS backends. QtNetwork is only used for the local single-window
+#   socket; the one network use (downloading a recognition language the user
+#   picks in Settings) goes through Python's urllib and Python's own OpenSSL. The OpenSSL backend would drag in
 #   libssl/libcrypto from wherever they are found. PyInstaller's PySide6 hook
 #   also adds those DLLs by name, so drop them too. (Python's own OpenSSL is
 #   libcrypto-3.dll without "-x64" and stays.)

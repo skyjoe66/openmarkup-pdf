@@ -51,6 +51,7 @@ def window_factory(qtbot, settings, tmp_path: Path):  # noqa: ANN001, ANN201
         w.ask_save_changes = lambda _name: "discard"
         w.prompt_text = lambda _title, initial: initial
         w.choose_save_path = lambda _name: None
+        w.show_error = lambda message: pytest.fail(f"unexpected error dialog: {message}")
         qtbot.addWidget(w)
         w.resize(1000, 750)
         w.show()
@@ -150,6 +151,58 @@ def make_form_pdf(path: Path, *, xfa: bool = False, pages: int = 2) -> Path:
         doc.update_object(packet, "<< >>")
         doc.update_stream(packet, b"<template/>")
         doc.xref_set_key(catalog, "AcroForm/XFA", f"[(template) {packet} 0 R]")
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+SCAN_LINES = (
+    "Invoice 4471 for Smith Hardware",
+    "Payment is due within thirty days",
+    "Account number 123-45-6789 on file",
+)
+
+
+def scan_page_png(lines: tuple[str, ...] = SCAN_LINES, dpi: int = 200) -> bytes:
+    """Picture of a Letter page with ``lines`` of text, as a scanner would return it."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    for i, line in enumerate(lines):
+        page.insert_text((72, 100 + 30 * i), line, fontsize=16)
+    png = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY).tobytes("png")
+    doc.close()
+    return bytes(png)
+
+
+def make_scan_pdf(
+    path: Path,
+    pages: int = 1,
+    rotation: int = 0,
+    sideways: int = 0,
+    lines: tuple[str, ...] = SCAN_LINES,
+    text_pages: tuple[int, ...] = (),
+) -> Path:
+    """Write a PDF of scanned pages: each page is only a picture, with no text.
+
+    ``rotation`` sets each page's /Rotate with the picture stored so the page
+    still shows upright. ``sideways`` stores the picture turned that many
+    degrees with no /Rotate, as when paper went into the scanner sideways.
+    Pages listed in ``text_pages`` get real text instead.
+    """
+    png = scan_page_png(lines)
+    doc = pymupdf.open()
+    for number in range(pages):
+        if number in text_pages:
+            page = doc.new_page(width=612, height=792)
+            for i, line in enumerate(lines):
+                page.insert_text((72, 100 + 30 * i), line, fontsize=16)
+            continue
+        stored = (rotation + sideways) % 360
+        width, height = (792, 612) if stored % 180 else (612, 792)
+        page = doc.new_page(width=width, height=height)
+        page.insert_image(page.rect, stream=png, rotate=stored)
+        if rotation:
+            page.set_rotation(rotation)
     doc.save(str(path))
     doc.close()
     return path

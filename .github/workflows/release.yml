@@ -54,6 +54,8 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
 
       - run: pip install -r requirements-dev.txt
+      - name: Recognition language files (pinned hashes)
+        run: python _packaging/fetch_tessdata.py
       - run: pytest -q
         env:
           QT_QPA_PLATFORM: offscreen
