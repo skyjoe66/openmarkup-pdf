@@ -1,0 +1,45 @@
+[project]
+name = "openmarkup"
+description = "OpenMarkup PDF: a free Windows PDF reader, creator and editor."
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "licenses/*.txt"]
+authors = [{ name = "Joe Caridi" }]
+requires-python = ">=3.13"
+dynamic = ["version"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "D", "ANN"]
+ignore = ["D203", "D213", "D107", "D401"]
+
+[tool.ruff.lint.per-file-ignores]
+"_tests/*" = ["D", "ANN"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+packages = ["openmarkup"]
+
+[[tool.mypy.overrides]]
+module = ["pymupdf", "pymupdf.*"]
+ignore_missing_imports = true
+# Its bundled hints miss the PDF_* constants, which are set at import time.
+follow_imports = "skip"
+
+# PyWinRT is installed on Windows only.
+[[tool.mypy.overrides]]
+module = ["winrt", "winrt.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["_tests"]
+pythonpath = ["."]
+qt_api = "pyside6"
+
+# PyMuPDF is only partly annotated; allow its untyped calls in the adapter.
+[[tool.mypy.overrides]]
+module = ["openmarkup.engine.mupdf_engine"]
+disallow_untyped_calls = false

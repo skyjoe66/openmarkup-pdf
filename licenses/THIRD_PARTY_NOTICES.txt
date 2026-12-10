@@ -1,0 +1,250 @@
+OpenMarkup PDF third-party notices
+===========================
+
+OpenMarkup PDF
+Copyright (C) 2026 Joe Caridi
+
+OpenMarkup PDF is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE.
+
+Source code for every released version, including the build scripts used to
+make the installer, is available at:
+    https://github.com/skyjoe66/openmarkup-pdf
+Each release on that page lists the exact commit it was built from.
+
+The Windows build of OpenMarkup PDF includes the components below. Each keeps its own
+license. Full license texts are in this folder:
+
+    LICENSE                  GNU Affero General Public License v3 (AGPL-3.0)
+    LGPL-3.0.txt             GNU Lesser General Public License v3
+    GPL-3.0.txt              GNU General Public License v3
+    Apache-2.0.txt           Apache License 2.0
+    Python-LICENSE.txt       Python license and the licenses of the libraries
+                             Python bundles (copied from the build's Python)
+    PyInstaller-COPYING.txt  PyInstaller license (copied from the build)
+    BUNDLED_COMPONENTS.txt   Generated at build time: every package and file
+                             group in this build, with version and license
+
+The permissive license texts (MIT, BSD, zlib, ISC, IJG, FreeType) are short and
+are reproduced at the end of this file.
+
+
+1. PyMuPDF and MuPDF  (PDF engine)
+----------------------------------
+PyMuPDF  Copyright (C) Artifex Software, Inc.   https://github.com/pymupdf/PyMuPDF
+MuPDF    Copyright (C) 2004-2025 Artifex Software, Inc.   https://mupdf.com
+License: GNU Affero General Public License v3 or later (see LICENSE).
+Artifex also offers these under a commercial license; OpenMarkup PDF uses the AGPL.
+
+MuPDF in turn includes the libraries below (list from MuPDF's documentation,
+"Third Party Libraries", https://mupdf.readthedocs.io/en/1.27.1/other/third-party.html).
+
+  FreeType            FreeType License (FTL)    https://freetype.org
+                      Portions of this software are copyright (C) The
+                      FreeType Project (www.freetype.org). All rights reserved.
+  HarfBuzz            MIT                       https://harfbuzz.github.io
+  libjpeg             IJG License               https://www.ijg.org
+                      This software is based in part on the work of the
+                      Independent JPEG Group.
+  lcms2 (Artifex fork, lcms2mt)  MIT            https://www.littlecms.com
+                      Copyright (c) Marti Maria Saguer
+  OpenJPEG            BSD 2-Clause              https://www.openjpeg.org
+                      Copyright (c) the OpenJPEG authors (see source)
+  zlib                zlib License              https://zlib.net
+                      Copyright (C) Jean-loup Gailly and Mark Adler
+  gumbo-parser        Apache License 2.0        https://github.com/google/gumbo-parser
+                      Copyright Google Inc.
+  Brotli              MIT                       https://brotli.org
+                      Copyright (c) Google Inc.
+  Tesseract OCR       Apache License 2.0        https://github.com/tesseract-ocr/tesseract
+  Leptonica           BSD 2-Clause              http://www.leptonica.org
+                      Copyright (C) Dan Bloomberg and Leptonica contributors
+  zxing-cpp           Apache License 2.0        https://github.com/zxing-cpp/zxing-cpp
+  Zint                BSD 3-Clause              https://www.zint.org.uk
+                      Copyright (C) Robin Stuart and Zint contributors
+  jbig2dec, extract   AGPL-3.0 (Artifex Software, Inc.)
+  MuJS                ISC License (Artifex Software, Inc.)   https://mujs.com
+
+
+2. Qt and Qt for Python (PySide6, Shiboken6)  (user interface)
+-------------------------------------------------------------
+Copyright (C) The Qt Company Ltd. and other contributors.   https://www.qt.io
+License: GNU Lesser General Public License v3 (LGPL-3.0-only), which adds
+permissions to the GNU GPL v3. See LGPL-3.0.txt and GPL-3.0.txt.
+
+Qt source code: https://download.qt.io/official_releases/qt/
+Qt for Python source code: https://code.qt.io/cgit/pyside/pyside-setup.git/
+The exact versions are listed in BUNDLED_COMPONENTS.txt.
+
+Replacing the Qt libraries. OpenMarkup PDF is installed as a folder of separate files,
+not a single packed program. The Qt and Qt for Python libraries are ordinary
+DLL and .pyd files in the "_internal\PySide6" and "_internal\shiboken6"
+folders of the install directory (for example Qt6Core.dll, Qt6Gui.dll,
+Qt6Widgets.dll, QtCore.pyd). You may replace them with your own modified
+builds of the same Qt version, built with the same compiler, and OpenMarkup PDF will
+load your versions. You can also rebuild OpenMarkup PDF itself from its source code
+with the build scripts in the repository.
+
+Qt itself contains third-party code. The Qt Company lists each component and
+its license at https://doc.qt.io/qt-6/licenses-used-in-qt.html . For the Qt
+modules OpenMarkup PDF uses (Qt Core, Qt GUI, Qt Widgets, Qt Print Support, Qt SVG
+and the Windows platform plugin) these include: zlib (zlib), PCRE2
+(BSD 3-Clause), Double Conversion (BSD 3-Clause), Easing Equations by Robert
+Penner (BSD 3-Clause), SHA-3 Keccak, SipHash and BLAKE2 (CC0 1.0), RFC 6234
+SHA-384/512 (BSD 3-Clause), TinyCBOR (MIT), Unicode Character Database and
+CLDR (Unicode License), Apache Tika MIME types (Apache 2.0), FreeType (FTL),
+HarfBuzz-NG (MIT), libjpeg-turbo (IJG and BSD 3-Clause), libpng (libpng
+License), MD4C (MIT), Pixman (MIT), Emoji Segmenter (Apache 2.0), Adobe Glyph
+List (BSD 3-Clause), DejaVu Fonts (Bitstream Vera Font License), Vulkan and
+D3D12 Memory Allocators (MIT), Wintab API (LCS-Telegraphics) and the sRGB ICC
+profile (International Color Consortium). If Qt's software OpenGL renderer
+(opengl32sw.dll) is present, it is Mesa llvmpipe (MIT and Boost Software
+License 1.0).
+
+
+3. Python
+---------
+Copyright (c) 2001 Python Software Foundation. All rights reserved.
+https://www.python.org
+License: Python Software Foundation License Version 2. Python also includes
+libraries such as OpenSSL (Apache 2.0), libffi (MIT), bzip2, xz/liblzma,
+expat, zlib, mpdecimal and SQLite. Their notices are in Python-LICENSE.txt.
+
+Microsoft Visual C++ runtime files (vcruntime140.dll, vcruntime140_1.dll,
+msvcp140*.dll), if present, are redistributed as permitted by the Microsoft
+Visual Studio redistribution terms.
+
+
+4. PyInstaller  (packaging)
+---------------------------
+Copyright (c) PyInstaller Development Team.   https://pyinstaller.org
+The program launcher (bootloader) and run-time hooks that PyInstaller adds are
+licensed under the GNU GPL v2 or later with a special exception that allows
+them to be distributed with programs under any license, and partly under the
+Apache License 2.0. See PyInstaller-COPYING.txt.
+
+
+5. OpenMarkup PDF installer
+--------------------
+Built with Inno Setup, Copyright (C) Jordan Russell and Martijn Laan,
+https://jrsoftware.org . Inno Setup's license allows free distribution
+of installers built with it.
+
+
+6. PyWinRT  (scanner access on Windows)
+---------------------------------------
+Copyright (c) Microsoft Corporation. All rights reserved.
+Copyright (c) 2021-2026 David Lechner.   https://github.com/pywinrt/pywinrt
+License: MIT (text below). Packages: winrt-runtime and the winrt-Windows.*
+namespace packages for Devices.Scanners, Devices.Enumeration, Foundation,
+Foundation.Collections, Storage and Storage.Streams. PyWinRT uses
+typing_extensions, Copyright (c) Python Software Foundation, under the Python
+Software Foundation License (see Python-LICENSE.txt).
+
+
+7. Tesseract language data  (text recognition)
+----------------------------------------------
+The text recognition engine (Tesseract, with Leptonica) is part of MuPDF; see
+section 1. The English and Spanish language files (eng.traineddata and
+spa.traineddata, in "_internal\openmarkup\resources\tessdata") come from the
+tessdata_fast collection, release 4.1.0, Copyright (c) Google Inc. and the
+Tesseract contributors, https://github.com/tesseract-ocr/tessdata_fast .
+License: Apache License 2.0 (see Apache-2.0.txt). Other languages you choose in
+Settings are downloaded from the same release and carry the same license.
+
+
+Permissive license texts
+========================
+
+MIT License
+-----------
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+BSD 2-Clause and 3-Clause Licenses
+----------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. (BSD 3-Clause only) Neither the name of the copyright holder nor the names
+   of its contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+zlib License
+------------
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use
+of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+   that you wrote the original software. If you use this software in a
+   product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+ISC License
+-----------
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+FreeType License (FTL)
+----------------------
+The FreeType Project is distributed under the FreeType Project License (FTL),
+https://gitlab.freedesktop.org/freetype/freetype/-/blob/master/docs/FTL.TXT .
+It requires the acknowledgment given above in sections 1 and 2 and disclaims
+all warranties.
+
+Independent JPEG Group License
+------------------------------
+The libjpeg software is copyright (C) the Independent JPEG Group and is used
+under the terms of its README (https://www.ijg.org/files/README), which
+requires the acknowledgment given above and disclaims all warranties.

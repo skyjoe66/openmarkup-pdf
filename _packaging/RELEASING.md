@@ -1,0 +1,71 @@
+# Releasing OpenMarkup PDF
+
+OpenMarkup PDF is distributed through the Microsoft Store as an MSIX package. The Store signs
+the package after certification, so users get no SmartScreen warning and there is no
+certificate to buy. The Inno Setup installer that CI builds is for testing builds only;
+it is unsigned and is not published.
+
+## License obligations, in short
+
+OpenMarkup PDF is AGPL-3.0-or-later because it uses PyMuPDF/MuPDF (AGPL). For every version in
+the Store:
+
+- the source code of that exact version must be available. The Release workflow drafts a
+  GitHub Release for each tag; GitHub attaches the tag's source archive. Publish it when
+  the Store version goes live, and keep the repository public;
+- LICENSE and the third-party notices ship inside the package.
+  `_packaging/bundle_notices.py` runs inside the PyInstaller spec, copies the texts into
+  `_internal/openmarkup/licenses`, writes `BUNDLED_COMPONENTS.txt`, and **fails the build
+  if a bundled package is not covered in `licenses/THIRD_PARTY_NOTICES.txt`**. When adding
+  a runtime dependency, add it to the notices and to `COVERED` in that script, or exclude
+  it in `openmarkup.spec`;
+- Qt stays as separate, replaceable DLLs (LGPL). The one-folder build does this, and CI
+  checks it. Do not switch to a one-file build.
+
+## One-time Store setup (Joe)
+
+1. Create a free **Individual** developer account, starting at
+   <https://storedeveloper.microsoft.com> (other entry points can show the old paid flow).
+   Verification uses a government ID and a selfie taken on your phone.
+2. In Partner Center: Apps and games > New product > MSIX or PWA app, and reserve the
+   name **OpenMarkup PDF**.
+3. Open the app > Product management > Product identity. Copy three values into
+   GitHub > skyjoe66/openmarkup-pdf > Settings > Secrets and variables > Actions > Variables:
+   - `MSIX_IDENTITY_NAME` = Package/Identity/Name
+   - `MSIX_PUBLISHER` = Package/Identity/Publisher (starts with `CN=`)
+   - `MSIX_PUBLISHER_DISPLAY_NAME` = Package/Properties/PublisherDisplayName
+4. Make the repository public (Settings > General > Danger Zone > Change visibility).
+
+## Each release
+
+1. Bump `__version__` in `openmarkup/__init__.py` on `dev`, get CI green, merge `dev` into `main`.
+2. Tag the merge commit on `main` and push the tag, e.g. `v1.0.0` (the first Store release). (Or on GitHub:
+   Releases > Draft a new release > choose a new tag on `main`.)
+3. The Release workflow checks the tag, runs the tests, builds the MSIX with your Store
+   identity, and drafts the GitHub Release. Download the **OpenMarkupPDF-store-package**
+   artifact from the workflow run page.
+4. Partner Center > the app > Start submission (or Update):
+   - Pricing and availability: Free.
+   - Properties: category Productivity; no personal data is collected or sent.
+   - Age ratings: complete the questionnaire.
+   - Packages: upload the `.msix` from step 3.
+   - Store listings: description, at least one screenshot, and the source code link
+     <https://github.com/skyjoe66/openmarkup-pdf>.
+   - The `runFullTrust` capability needs a short reason, for example: "OpenMarkup PDF is a
+     classic Windows desktop application packaged as MSIX; it opens, edits and saves
+     PDF files the user chooses."
+   - Submit. Certification usually takes a few business days.
+5. When the Store version is live, publish the draft GitHub Release. After the first
+   release, add the listing link as the `STORE_URL` repository variable so later release
+   notes link to it, and put it in README.md.
+
+## What changes inside the Store version
+
+- Files the app writes under `%LOCALAPPDATA%` (autosave recovery copies and logs) are
+  redirected by Windows into the package's own folder; Help > Open Log Folder opens the
+  redirected folder.
+- Default apps: the Store registers OpenMarkup PDF for `.pdf`; File > Settings opens the
+  package's own Default apps page.
+- Uninstalling from Windows Settings removes everything the package added.
+- The OpenMarkup PDF printer is not part of the Store version: adding a printer needs
+  administrator rights, which an MSIX install cannot ask for.

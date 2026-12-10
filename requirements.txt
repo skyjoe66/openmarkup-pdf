@@ -1,0 +1,17 @@
+# Runtime dependencies for OpenMarkup PDF.
+# PyMuPDF is AGPL-3.0, so OpenMarkup PDF is released under AGPL-3.0-or-later (LICENSE).
+# Held at 1.27.2.3: PyMuPDF 2.x (MuPDF 1.28) shifts text that follows a
+# redaction inside a TJ array left by one glyph. test_redaction.py guards this.
+pymupdf==1.27.2.3
+# Essentials only: QtCore, QtGui, QtWidgets, QtPrintSupport. Avoids the
+# large WebEngine and Addons wheels that the full PySide6 package pulls in.
+PySide6-Essentials==6.12.1
+# Scanning on Windows: PyWinRT projections of the Windows Runtime (MIT).
+# Only the namespaces the scanner code imports, to keep the package small.
+winrt-runtime==4.2.1; sys_platform == "win32"
+winrt-Windows.Devices.Scanners==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Devices.Enumeration==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Foundation==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Storage==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Storage.Streams==4!10.0.28000.2957; sys_platform == "win32"
