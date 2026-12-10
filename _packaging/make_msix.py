@@ -2,7 +2,7 @@
 
 Run on Windows after build.ps1 -Stage app (needs makeappx.exe from the Windows SDK):
     python _packaging/make_msix.py
-Writes _packaging/output/PeeDeeF-<version>.msix, unsigned. The Store signs it after
+Writes _packaging/output/OpenMarkupPDF-<version>.msix, unsigned. The Store signs it after
 certification. For a local test install, sign it with a test certificate first.
 
 The package identity must match what Partner Center shows for the reserved app name
@@ -31,9 +31,9 @@ from PySide6.QtGui import QGuiApplication, QImage, QPainter  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "_packaging" / "output"
-APP_DIR = OUTPUT / "dist" / "PeeDeeF"
+APP_DIR = OUTPUT / "dist" / "OpenMarkupPDF"
 STAGE = OUTPUT / "msix-stage"
-ICON = ROOT / "peedeef" / "resources" / "peedeef.png"
+ICON = ROOT / "openmarkup" / "resources" / "openmarkup.png"
 
 # Logo file -> (width, height). Scale-100 sizes; Windows scales these up when needed.
 ASSETS = {
@@ -52,7 +52,7 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
   IgnorableNamespaces="uap rescap">
   <Identity Name="{name}" Publisher="{publisher}" Version="{version}" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>PeeDeeF</DisplayName>
+    <DisplayName>OpenMarkup PDF</DisplayName>
     <PublisherDisplayName>{publisher_display}</PublisherDisplayName>
     <Logo>Assets\\StoreLogo.png</Logo>
     <Description>Free PDF reader, creator and editor.</Description>
@@ -65,9 +65,10 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="PeeDeeF" Executable="PeeDeeF.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="OpenMarkupPDF" Executable="OpenMarkupPDF.exe"
+        EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="PeeDeeF"
+        DisplayName="OpenMarkup PDF"
         Description="Read, mark up, redact and fill PDF files."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\\Square150x150Logo.png"
@@ -104,8 +105,8 @@ def store_version(version: str) -> str:
 def manifest(version: str, env: dict[str, str]) -> str:
     """Return AppxManifest.xml text for this version and identity."""
     return MANIFEST.format(
-        name=escape(env.get("MSIX_IDENTITY_NAME") or "PeeDeeF.Test"),
-        publisher=escape(env.get("MSIX_PUBLISHER") or "CN=PeeDeeF Test", {'"': "&quot;"}),
+        name=escape(env.get("MSIX_IDENTITY_NAME") or "OpenMarkupPDF.Test"),
+        publisher=escape(env.get("MSIX_PUBLISHER") or "CN=OpenMarkupPDF Test", {'"': "&quot;"}),
         publisher_display=escape(env.get("MSIX_PUBLISHER_DISPLAY_NAME") or "Joe Caridi"),
         version=store_version(version),
     )
@@ -149,10 +150,12 @@ def find_makeappx() -> str:
 def main() -> int:
     """Stage the app folder, add manifest and assets, and pack the MSIX."""
     sys.path.insert(0, str(ROOT))
-    from peedeef import __version__
+    from openmarkup import __version__
 
-    if not (APP_DIR / "PeeDeeF.exe").is_file():
-        raise SystemExit(f"{APP_DIR / 'PeeDeeF.exe'} not found. Run build.ps1 -Stage app first.")
+    if not (APP_DIR / "OpenMarkupPDF.exe").is_file():
+        raise SystemExit(
+            f"{APP_DIR / 'OpenMarkupPDF.exe'} not found. Run build.ps1 -Stage app first."
+        )
     _app = QGuiApplication.instance() or QGuiApplication([])
     if STAGE.exists():
         shutil.rmtree(STAGE)
@@ -162,7 +165,7 @@ def main() -> int:
     write_assets(STAGE / "Assets")
     (STAGE / "AppxManifest.xml").write_text(manifest(__version__, dict(os.environ)), "utf-8")
 
-    out = OUTPUT / f"PeeDeeF-{__version__}.msix"
+    out = OUTPUT / f"OpenMarkupPDF-{__version__}.msix"
     out.unlink(missing_ok=True)
     subprocess.run(
         [find_makeappx(), "pack", "/d", str(STAGE), "/p", str(out), "/o"],

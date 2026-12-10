@@ -5,10 +5,10 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from peedeef.core.editing import Editor
-from peedeef.core.redaction import verify
-from peedeef.engine.base import AnnotKind, ApplyOptions, Box, EngineError, PageSize
-from peedeef.engine.mupdf_engine import MAX_GENERATIONS, MuPdfDocument, MuPdfEngine
+from openmarkup.core.editing import Editor
+from openmarkup.core.redaction import verify
+from openmarkup.engine.base import AnnotKind, ApplyOptions, Box, EngineError, PageSize
+from openmarkup.engine.mupdf_engine import MAX_GENERATIONS, MuPdfDocument, MuPdfEngine
 
 
 def make(path: Path, name: str, pages: int, bookmarks: bool = True) -> Path:

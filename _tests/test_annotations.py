@@ -3,11 +3,11 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from peedeef.core.editing import BLUE, YELLOW, Editor
-from peedeef.core.recovery import RecoveryStore
-from peedeef.core.selection import Selection
-from peedeef.engine.base import AnnotKind, EngineError
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.core.editing import BLUE, YELLOW, Editor
+from openmarkup.core.recovery import RecoveryStore
+from openmarkup.core.selection import Selection
+from openmarkup.engine.base import AnnotKind, EngineError
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 
 def _text_pdf(path: Path, rotate: int = 0) -> Path:

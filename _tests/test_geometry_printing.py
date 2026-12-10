@@ -2,10 +2,10 @@
 
 import pytest
 
-from peedeef.core.geometry import hits, image_box, resized, text_box_area
-from peedeef.core.pages import RangeError
-from peedeef.core.printing import PageChoice, Sizing, pages_to_print, place
-from peedeef.engine.base import Annotation, AnnotKind, Box, PageSize
+from openmarkup.core.geometry import hits, image_box, resized, text_box_area
+from openmarkup.core.pages import RangeError
+from openmarkup.core.printing import PageChoice, Sizing, pages_to_print, place
+from openmarkup.engine.base import Annotation, AnnotKind, Box, PageSize
 
 
 def _line(points: tuple, width: float = 2) -> Annotation:

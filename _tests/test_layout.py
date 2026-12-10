@@ -1,5 +1,5 @@
-from peedeef.core.layout import MARGIN_PX, PAGE_GAP_PX, PageLayout
-from peedeef.engine.base import PageSize
+from openmarkup.core.layout import MARGIN_PX, PAGE_GAP_PX, PageLayout
+from openmarkup.engine.base import PageSize
 
 LETTER = PageSize(612, 792)
 

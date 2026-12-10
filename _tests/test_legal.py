@@ -9,7 +9,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 from pytestqt.qtbot import QtBot
 
-from peedeef.core.legal import COPYRIGHT, SOURCE_URL, license_files
+from openmarkup.core.legal import COPYRIGHT, SOURCE_URL, license_files
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -44,7 +44,7 @@ def test_notices_cover_every_allowed_bundle_component() -> None:
 
 
 def test_version_resource_names_the_copyright_holder() -> None:
-    spec = (ROOT / "_packaging" / "peedeef.spec").read_text(encoding="utf-8")
+    spec = (ROOT / "_packaging" / "openmarkup.spec").read_text(encoding="utf-8")
     assert re.search(r'"LegalCopyright", "Copyright \(C\) \d{4} Joe Caridi', spec)
 
 
@@ -61,8 +61,8 @@ def test_help_menu_licenses_dialog(window_factory, qtbot: QtBot) -> None:  # noq
 
     QTimer.singleShot(0, close_dialog)
     w.act_licenses.trigger()
-    assert seen[0] == "PeeDeeF Licenses"
-    assert seen[1].startswith("PeeDeeF third-party notices")
+    assert seen[0] == "OpenMarkup PDF Licenses"
+    assert seen[1].startswith("OpenMarkup PDF third-party notices")
 
 
 def test_about_names_license_and_source(window_factory, qtbot: QtBot) -> None:  # noqa: ANN001
@@ -80,3 +80,26 @@ def test_about_names_license_and_source(window_factory, qtbot: QtBot) -> None:  
     assert SOURCE_URL in seen[0]
     assert "AGPL" in seen[0] or "Affero" in seen[0]
     assert COPYRIGHT in seen[0]
+
+
+def test_old_product_name_is_gone() -> None:
+    """The app was renamed to OpenMarkup PDF; the old name must not come back."""
+    import subprocess
+
+    old = "pee" + "deef"
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    hits = []
+    for name in tracked:
+        path = ROOT / name
+        if old in name.lower():
+            hits.append(name)
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        if old in text.lower():
+            hits.append(name)
+    assert not hits, f"old product name found in: {hits}"

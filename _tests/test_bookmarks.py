@@ -7,8 +7,8 @@ import pypdfium2
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from peedeef.engine.base import OutlineItem
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.engine.base import OutlineItem
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 
 def make(path: Path, pages: int = 5, rotate_last: bool = False) -> Path:

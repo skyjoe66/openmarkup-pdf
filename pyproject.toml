@@ -1,6 +1,6 @@
 [project]
-name = "peedeef"
-description = "PeeDeeF: a free Windows PDF reader, creator and editor."
+name = "openmarkup"
+description = "OpenMarkup PDF: a free Windows PDF reader, creator and editor."
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "licenses/*.txt"]
 authors = [{ name = "Joe Caridi" }]
@@ -21,7 +21,7 @@ ignore = ["D203", "D213", "D107", "D401"]
 [tool.mypy]
 python_version = "3.13"
 strict = true
-packages = ["peedeef"]
+packages = ["openmarkup"]
 
 [[tool.mypy.overrides]]
 module = ["pymupdf", "pymupdf.*"]
@@ -36,5 +36,5 @@ qt_api = "pyside6"
 
 # PyMuPDF is only partly annotated; allow its untyped calls in the adapter.
 [[tool.mypy.overrides]]
-module = ["peedeef.engine.mupdf_engine"]
+module = ["openmarkup.engine.mupdf_engine"]
 disallow_untyped_calls = false

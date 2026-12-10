@@ -2,10 +2,10 @@ from pathlib import Path
 
 import pymupdf
 
-from peedeef.core.search import SearchResults
-from peedeef.core.selection import Selection, nearest_word
-from peedeef.engine.base import Box, Word
-from peedeef.engine.mupdf_engine import MuPdfEngine
+from openmarkup.core.search import SearchResults
+from openmarkup.core.selection import Selection, nearest_word
+from openmarkup.engine.base import Box, Word
+from openmarkup.engine.mupdf_engine import MuPdfEngine
 
 
 def _text_pdf(path: Path) -> Path:

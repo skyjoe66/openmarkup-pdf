@@ -2,7 +2,7 @@
 
 import pytest
 
-from peedeef.core.pages import (
+from openmarkup.core.pages import (
     RangeError,
     format_page_ranges,
     parse_page_ranges,
@@ -10,7 +10,7 @@ from peedeef.core.pages import (
     split_by_bookmarks,
     split_every,
 )
-from peedeef.engine.base import OutlineItem
+from openmarkup.engine.base import OutlineItem
 
 
 @pytest.mark.parametrize(
