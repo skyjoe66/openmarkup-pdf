@@ -1,0 +1,47 @@
+# OpenMarkup PDF Privacy Policy
+
+Effective date: December 10, 2026
+
+OpenMarkup PDF is a free, open source PDF reader and editor for Windows. This policy explains what the app does with your information. The short version is that the app does not collect, store on any server, sell, or share any personal data. It has no accounts, no advertising, no analytics, and no telemetry.
+
+## Your documents stay on your PC
+
+OpenMarkup PDF works on files that you open from your own computer. Viewing, annotating, editing, redacting, signing forms, scanning, and text recognition (OCR) all happen on your device. Your documents and their contents are never uploaded anywhere by the app.
+
+When you scan, the app talks to your scanner through the scanning service built into Windows. The scanned pages are kept in a temporary folder on your PC until they become a PDF, and text recognition runs locally using the Tesseract engine included with the app.
+
+## The one network request the app can make
+
+The app connects to the internet in only one situation: when you choose an extra text recognition language in Settings. English and Spanish are included with the app. If you tick another language, the app downloads that language's data file from the Tesseract project's public repository on GitHub, at `raw.githubusercontent.com`. The file is checked against a fixed SHA-256 fingerprint before it is used and is then kept on your PC so it does not need to be downloaded again. As with any web request, GitHub receives your IP address and a standard request header. The request contains no information about you or your documents. GitHub's handling of that request is covered by the [GitHub Privacy Statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+
+The About window also has a link to the app's source code. Clicking it opens the page in your web browser; the app itself sends nothing.
+
+## Information kept on your PC
+
+A few things are saved locally so the app works well. None of them leave your device.
+
+Your preferences, such as default zoom, window position, scanner choices, recognition languages, recovery interval, and author name, are stored in your Windows user settings. The author name defaults to your Windows user name and is written into comments and annotations you add to a PDF, the same way other PDF editors do. You can change it in Settings.
+
+Recovery copies of documents with unsaved changes are kept in the app's local data folder so your work can be restored after a crash or power loss. They are deleted when you save or close the document.
+
+An error log is kept in the app's local data folder to help diagnose problems. It records error details, which can include the names of files involved, along with the app, Python, and Windows versions. It is never sent automatically. If you choose to share it when reporting a problem, you decide what to send.
+
+Extra text recognition languages you download are stored in the app's local data folder.
+
+When the app is installed from the Microsoft Store, uninstalling it removes these settings and files.
+
+## Microsoft Store and Windows
+
+If you install OpenMarkup PDF from the Microsoft Store, Microsoft handles the download, installation, and updates, and may collect information under its own terms. That data is governed by the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement), not by this policy. The developer of OpenMarkup PDF does not receive personal information about you from Microsoft beyond the aggregate, anonymous reports Microsoft provides to all Store publishers.
+
+## Children
+
+The app does not collect personal data from anyone, including children under 13.
+
+## Changes to this policy
+
+If the app's handling of data changes, this policy will be updated and the effective date above will change. The full history of this file is public in the project's repository.
+
+## Contact
+
+Questions about this policy or the app can be raised on the project's issue tracker at <https://github.com/skyjoe66/openmarkup-pdf/issues>.
