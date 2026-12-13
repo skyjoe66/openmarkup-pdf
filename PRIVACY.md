@@ -1,8 +1,8 @@
 # OpenMarkup PDF Privacy Policy
 
-Effective date: December 10, 2026
+Effective date: December 12, 2026
 
-OpenMarkup PDF is a free, open source PDF reader and editor for Windows. This policy explains what the app does with your information. The short version is that the app does not collect, store on any server, sell, or share any personal data. It has no accounts, no advertising, no analytics, and no telemetry.
+OpenMarkup PDF is a free, open source PDF reader and editor for Windows. OpenMarkup PDF Reader is its companion extension for Google Chrome. This policy explains what the app and the extension do with your information. The short version is that the app does not collect, store on any server, sell, or share any personal data. It has no accounts, no advertising, no analytics, and no telemetry.
 
 ## Your documents stay on your PC
 
@@ -34,9 +34,17 @@ When the app is installed from the Microsoft Store, uninstalling it removes thes
 
 If you install OpenMarkup PDF from the Microsoft Store, Microsoft handles the download, installation, and updates, and may collect information under its own terms. That data is governed by the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement), not by this policy. The developer of OpenMarkup PDF does not receive personal information about you from Microsoft beyond the aggregate, anonymous reports Microsoft provides to all Store publishers.
 
+## OpenMarkup PDF Reader for Chrome
+
+The Chrome extension shows PDFs that Chrome opens, from web links or from files on your computer. Chrome downloads the PDF the same way it would for its own viewer and hands the file to the extension. The extension reads, displays, searches, and highlights it entirely inside your browser on your device. It does not upload your documents, make network requests of its own, or collect, sell, or share any data. It asks for no browser permissions.
+
+When you save a copy with your highlights, the file is written only where you choose on your computer. The extension remembers your highlight color and whether the side panel is open in the browser's local storage on your device. Links inside a PDF open in a new tab only when you click them.
+
+If you install the extension from the Chrome Web Store, Google handles the download and updates under the [Google Privacy Policy](https://policies.google.com/privacy).
+
 ## Children
 
-The app does not collect personal data from anyone, including children under 13.
+The app and the extension do not collect personal data from anyone, including children under 13.
 
 ## Changes to this policy
 
@@ -44,4 +52,4 @@ If the app's handling of data changes, this policy will be updated and the effec
 
 ## Contact
 
-Questions about this policy or the app can be raised on the project's issue tracker at <https://github.com/skyjoe66/openmarkup-pdf/issues>.
+Questions about this policy, the app, or the extension can be raised on the project's issue tracker at <https://github.com/skyjoe66/openmarkup-pdf/issues>.

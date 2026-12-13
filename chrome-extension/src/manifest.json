@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "OpenMarkup PDF Reader",
+  "short_name": "OpenMarkup PDF",
+  "description": "Open PDF links in a clean reader. Highlight text and save a copy with your highlights. Free and open source.",
+  "version": "0.0.0",
+  "minimum_chrome_version": "151",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Open a PDF file",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "mime_types_handler": {
+    "application/pdf": {
+      "handler_url": "viewer.html"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}

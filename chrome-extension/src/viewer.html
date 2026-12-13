@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>OpenMarkup PDF</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="viewer.css">
+  <script type="module" src="viewer.js"></script>
+</head>
+<body>
+  <header id="toolbar" role="toolbar" aria-label="Reader tools">
+    <div class="group">
+      <button id="btn-sidebar" data-icon="panel" title="Pages and outline"></button>
+      <button id="btn-open" data-icon="open" title="Open a PDF (Ctrl+O)"></button>
+      <button id="btn-save" data-icon="save" title="Save a copy with highlights (Ctrl+S)" disabled></button>
+      <button id="btn-print" data-icon="print" title="Print (Ctrl+P)" disabled></button>
+    </div>
+    <div class="group">
+      <button id="btn-prev" data-icon="prev" title="Previous page" disabled></button>
+      <input id="page-input" type="text" inputmode="numeric" aria-label="Page number" disabled>
+      <span id="page-count" class="muted">/ 0</span>
+      <button id="btn-next" data-icon="next" title="Next page" disabled></button>
+    </div>
+    <div class="group">
+      <button id="btn-zoom-out" data-icon="zoom_out" title="Zoom out (Ctrl+-)" disabled></button>
+      <select id="zoom-select" aria-label="Zoom" disabled>
+        <option value="fit-width">Fit width</option>
+        <option value="fit-page">Fit page</option>
+        <option value="0.5">50%</option>
+        <option value="0.75">75%</option>
+        <option value="1">100%</option>
+        <option value="1.25">125%</option>
+        <option value="1.5">150%</option>
+        <option value="2">200%</option>
+        <option value="3">300%</option>
+        <option value="4">400%</option>
+        <option value="custom" hidden></option>
+      </select>
+      <button id="btn-zoom-in" data-icon="zoom_in" title="Zoom in (Ctrl+=)" disabled></button>
+    </div>
+    <div class="group">
+      <button id="btn-select" data-icon="select" title="Select text (S)" class="toggle on" disabled></button>
+      <button id="btn-highlight" data-icon="highlight" title="Highlighter: drag over text to highlight (H)" class="toggle" disabled></button>
+      <div id="colors" role="radiogroup" aria-label="Highlight color"></div>
+      <button id="btn-undo" data-icon="undo" title="Undo (Ctrl+Z)" disabled></button>
+      <button id="btn-redo" data-icon="redo" title="Redo (Ctrl+Y)" disabled></button>
+    </div>
+    <div class="group grow"></div>
+    <div class="group">
+      <button id="btn-find" data-icon="find" title="Find (Ctrl+F)" disabled></button>
+      <a id="link-about" href="about.html" target="_blank" title="About and licenses">About</a>
+    </div>
+  </header>
+
+  <div id="findbar" hidden>
+    <input id="find-input" type="search" placeholder="Find in document" aria-label="Find in document">
+    <span id="find-status" class="muted"></span>
+    <button id="find-prev" data-icon="prev" title="Previous match (Shift+Enter)"></button>
+    <button id="find-next" data-icon="next" title="Next match (Enter)"></button>
+    <button id="find-close" data-icon="close" title="Close (Esc)"></button>
+  </div>
+
+  <main id="main">
+    <aside id="sidebar" hidden>
+      <div class="tabs" role="tablist">
+        <button id="tab-pages" role="tab" class="on">Pages</button>
+        <button id="tab-outline" role="tab">Outline</button>
+      </div>
+      <div id="thumbs" class="panel"></div>
+      <div id="outline" class="panel" hidden></div>
+    </aside>
+    <div id="viewer" tabindex="0">
+      <div id="pages"></div>
+      <div id="empty">
+        <img src="icons/icon128.png" alt="" width="64" height="64">
+        <h1>OpenMarkup PDF Reader</h1>
+        <p>Open a PDF link in Chrome and it opens here. To read a file on this computer, choose it below or drop it on this page.</p>
+        <button id="btn-open-empty" class="primary">Open a PDF</button>
+      </div>
+    </div>
+  </main>
+
+  <div id="selection-pop" hidden>
+    <button id="pop-highlight">Highlight</button>
+    <button id="pop-copy">Copy</button>
+  </div>
+  <div id="annot-pop" hidden>
+    <button id="pop-remove">Remove highlight</button>
+  </div>
+
+  <dialog id="password-dialog">
+    <form method="dialog">
+      <p>This PDF is protected. Enter its password to open it.</p>
+      <input id="password-input" type="password" aria-label="Password" autocomplete="off">
+      <p id="password-error" class="error" hidden>That password didn't work.</p>
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Open</button></menu>
+    </form>
+  </dialog>
+
+  <div id="busy" hidden><div id="busy-text">Working…</div></div>
+  <div id="toast" role="status" hidden></div>
+  <input id="file-input" type="file" accept="application/pdf,.pdf" hidden>
+  <div id="print-root" aria-hidden="true"></div>
+</body>
+</html>
