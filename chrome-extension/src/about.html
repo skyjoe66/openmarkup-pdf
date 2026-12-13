@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>About OpenMarkup PDF Reader</title>
+  <link rel="icon" href="icons/icon32.png">
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
+    body { max-width: 640px; margin: 40px auto; padding: 0 20px; }
+    h1 { font-size: 22px; display: flex; align-items: center; gap: 10px; }
+    a { color: #127a72; }
+    @media (prefers-color-scheme: dark) { a { color: #3fb5aa; } }
+    kbd { border: 1px solid #8888; border-radius: 3px; padding: 0 4px; font-size: 12px; }
+    td { padding: 2px 12px 2px 0; vertical-align: top; }
+  </style>
+</head>
+<body>
+  <h1><img src="icons/icon48.png" alt="" width="40" height="40"> OpenMarkup PDF Reader</h1>
+  <p>Version <span id="version"></span>. A free, open source PDF reader for Chrome from the makers of
+    <a href="https://apps.microsoft.com/detail/9nc9z454qjh2" target="_blank" rel="noopener">OpenMarkup PDF for Windows</a>.</p>
+  <p>Your PDFs never leave your computer. The reader makes no network requests of its own and collects no data.
+    See the <a href="https://github.com/skyjoe66/openmarkup-pdf/blob/main/PRIVACY.md" target="_blank" rel="noopener">privacy policy</a>.</p>
+
+  <h2>Keyboard shortcuts</h2>
+  <table>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find in document</td></tr>
+    <tr><td><kbd>H</kbd></td><td>Highlight the selected text, or turn the highlighter on and off</td></tr>
+    <tr><td><kbd>S</kbd></td><td>Select text tool</td></tr>
+    <tr><td><kbd>Delete</kbd></td><td>Remove the selected highlight</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>Copy selected text</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / redo</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save a copy with your highlights</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Print</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>Zoom in / out / 100%</td></tr>
+    <tr><td><kbd>Home</kbd> / <kbd>End</kbd>, <kbd>←</kbd> / <kbd>→</kbd></td><td>First / last page, previous / next page</td></tr>
+  </table>
+
+  <h2>License</h2>
+  <p>Copyright (C) 2026 Joe Caridi. This program is free software under the
+    <a href="LICENSE.txt" target="_blank">GNU Affero General Public License v3.0 or later</a>.
+    Source code: <a href="https://github.com/skyjoe66/openmarkup-pdf/tree/main/chrome-extension" target="_blank" rel="noopener">github.com/skyjoe66/openmarkup-pdf</a>.</p>
+  <p>Built with MuPDF.js, Copyright (C) Artifex Software, Inc., under the AGPL v3.0 or later.
+    <a href="licenses/NOTICES.txt" target="_blank">Third-party notices</a>.</p>
+  <script src="about.js"></script>
+</body>
+</html>
