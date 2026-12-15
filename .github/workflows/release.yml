@@ -187,7 +187,7 @@ jobs:
 
           **Linux (64-bit):** download \`OpenMarkupPDF-$version-x86_64.AppImage\` below, make it executable (\`chmod +x\`), and open it. Runs on Ubuntu 22.04, Linux Mint 21 and later.
 
-          **Chrome extension (OpenMarkup PDF Reader):** install from the Chrome Web Store, or unzip \`openmarkup-pdf-chrome-*.zip\` below and use Load unpacked in \`chrome://extensions\`.
+          **Chrome extension (OpenMarkup PDF Reader):** install from the [Chrome Web Store](https://chromewebstore.google.com/detail/openmarkup-pdf-reader/cmjnhgjjdiaofhenaklhhcbhomkghmpc), or unzip \`openmarkup-pdf-chrome-*.zip\` below and use Load unpacked in \`chrome://extensions\`.
 
           OpenMarkup PDF is free software under the GNU AGPL v3 or later. This release is built from commit $GITHUB_SHA; its source code is attached below as "Source code". \`OpenMarkupPDF-$version-linux-library-sources.tar\` holds the source of the Ubuntu libraries bundled in the AppImage. Third-party licenses are in licenses/THIRD_PARTY_NOTICES.txt and in the app under Help > Licenses and Notices.
           NOTES

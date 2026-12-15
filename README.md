@@ -10,7 +10,7 @@ accounts, no advertising and no tracking, and your files stay on your computer.
 | --- | --- | --- |
 | **Windows** 10 and 11 | The full editor | [Microsoft Store](https://apps.microsoft.com/detail/9nc9z454qjh2) (keeps itself up to date) |
 | **Linux** (64-bit Intel/AMD) | The full editor, as an AppImage | `OpenMarkupPDF-<version>-x86_64.AppImage` from the [latest release](https://github.com/skyjoe66/openmarkup-pdf/releases/latest) |
-| **Chrome** extension | OpenMarkup PDF Reader: opens PDF links in Chrome to read, search and highlight | Chrome Web Store (listing coming soon), or `openmarkup-pdf-chrome-<version>.zip` from the [latest release](https://github.com/skyjoe66/openmarkup-pdf/releases/latest) |
+| **Chrome** extension | OpenMarkup PDF Reader: opens PDF links in Chrome to read, search and highlight | [Chrome Web Store](https://chromewebstore.google.com/detail/openmarkup-pdf-reader/cmjnhgjjdiaofhenaklhhcbhomkghmpc) (keeps itself up to date) |
 
 The source code of every version is on the [Releases page](https://github.com/skyjoe66/openmarkup-pdf/releases).
 
@@ -51,9 +51,9 @@ your computer, in a clean reader. You can find text, follow links, highlight tex
 colors, and save a copy with your highlights. It asks for no browser permissions and makes
 no network requests of its own. It needs Chrome 151 or later.
 
-To install it from a release before the store listing is live, unzip
-`openmarkup-pdf-chrome-<version>.zip` into a folder, open `chrome://extensions`, turn on
-Developer mode, and choose Load unpacked. The extension's code is in
+Install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/openmarkup-pdf-reader/cmjnhgjjdiaofhenaklhhcbhomkghmpc). Each release also
+attaches `openmarkup-pdf-chrome-<version>.zip`, which you can unzip and add with Load
+unpacked in `chrome://extensions` (Developer mode on). The extension's code is in
 [chrome-extension/](chrome-extension/).
 
 ## Privacy

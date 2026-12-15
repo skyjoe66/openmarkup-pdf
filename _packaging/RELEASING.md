@@ -65,8 +65,7 @@ the Store:
    publish it once the Store version is live.
 6. Chrome extension: if `chrome-extension/package.json` has a new version, upload the
    zip from the release in the Chrome Web Store dashboard (steps in
-   `chrome-extension/_store/listing.md`). Once its listing is live, put the link in
-   README.md.
+   `chrome-extension/_store/listing.md`). Listing: <https://chromewebstore.google.com/detail/openmarkup-pdf-reader/cmjnhgjjdiaofhenaklhhcbhomkghmpc>.
 
 The release notes link to the Microsoft Store listing; set the `STORE_URL` repository
 variable to change that link.
