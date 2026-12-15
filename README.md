@@ -9,7 +9,7 @@ accounts, no advertising and no tracking, and your files stay on your computer.
 | Version | What it does | Get it |
 | --- | --- | --- |
 | **Windows** 10 and 11 | The full editor | [Microsoft Store](https://apps.microsoft.com/detail/9nc9z454qjh2) (keeps itself up to date) |
-| **Linux** (64-bit Intel/AMD) | The full editor, as an AppImage | `OpenMarkupPDF-<version>-x86_64.AppImage` from the [latest release](https://github.com/skyjoe66/openmarkup-pdf/releases/latest) |
+| **Linux** (64-bit Intel/AMD) | The full editor, as an AppImage | [Download the AppImage](https://github.com/skyjoe66/openmarkup-pdf/releases/latest/download/OpenMarkupPDF-x86_64.AppImage) (`OpenMarkupPDF-x86_64.AppImage`) |
 | **Chrome** extension | OpenMarkup PDF Reader: opens PDF links in Chrome to read, search and highlight | [Chrome Web Store](https://chromewebstore.google.com/detail/openmarkup-pdf-reader/cmjnhgjjdiaofhenaklhhcbhomkghmpc) (keeps itself up to date) |
 
 The source code of every version is on the [Releases page](https://github.com/skyjoe66/openmarkup-pdf/releases).
@@ -26,12 +26,16 @@ The source code of every version is on the [Releases page](https://github.com/sk
 
 ### Running the Linux AppImage
 
-Download the AppImage, make it executable, and open it:
+[Download the AppImage](https://github.com/skyjoe66/openmarkup-pdf/releases/latest/download/OpenMarkupPDF-x86_64.AppImage), then make it executable and open it:
 
 ```bash
-chmod +x OpenMarkupPDF-*-x86_64.AppImage
-./OpenMarkupPDF-*-x86_64.AppImage
+cd ~/Downloads
+chmod +x OpenMarkupPDF-x86_64.AppImage
+./OpenMarkupPDF-x86_64.AppImage
 ```
+
+The release page's "Source code" files are the program's source, not the app; you do
+not need them to run it.
 
 You can also right-click the file, open Properties, allow it to run as a program, and then
 double-click it. It runs on Ubuntu 22.04 and later, Linux Mint 21 and later, and other

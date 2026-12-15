@@ -179,13 +179,16 @@ jobs:
           STORE_URL: ${{ vars.STORE_URL || 'https://apps.microsoft.com/detail/9nc9z454qjh2' }}
         run: |
           version="${{ needs.windows.outputs.version }}"
+          # Same AppImage under a name without the version, so the README can link to
+          # releases/latest/download/OpenMarkupPDF-x86_64.AppImage for every release.
+          cp "assets/OpenMarkupPDF-$version-x86_64.AppImage" assets/OpenMarkupPDF-x86_64.AppImage
           ls -la assets
           cat > notes.md <<NOTES
           OpenMarkup PDF $version
 
           **Windows 10 and 11:** install from the [Microsoft Store]($STORE_URL), which keeps it up to date.
 
-          **Linux (64-bit):** download \`OpenMarkupPDF-$version-x86_64.AppImage\` below, make it executable (\`chmod +x\`), and open it. Runs on Ubuntu 22.04, Linux Mint 21 and later.
+          **Linux (64-bit):** download \`OpenMarkupPDF-x86_64.AppImage\` below, make it executable (\`chmod +x\`), and open it. Runs on Ubuntu 22.04, Linux Mint 21 and later.
 
           **Chrome extension (OpenMarkup PDF Reader):** install from the [Chrome Web Store](https://chromewebstore.google.com/detail/openmarkup-pdf-reader/cmjnhgjjdiaofhenaklhhcbhomkghmpc), or unzip \`openmarkup-pdf-chrome-*.zip\` below and use Load unpacked in \`chrome://extensions\`.
 
