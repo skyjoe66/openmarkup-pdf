@@ -58,9 +58,11 @@ NO_SCANNER_HELP = (
     "not appear, scan with the scanner's own app and then open or drag the "
     "pictures into OpenMarkup PDF."
     if sys.platform == "win32"
-    else "No scanners found. Scanning on Linux is coming in a later update. Until "
-    "then, scan with your system's scanning app (such as Document Scanner) and "
-    "open or drag the pictures into OpenMarkup PDF."
+    else "No scanners found. OpenMarkup PDF works with scanners that have a SANE "
+    "driver. Many work as they are; network scanners need the 'sane-airscan' "
+    "package, and some brands need the maker's Linux driver (for example "
+    "Brother's brscan). If 'scanimage -L' in a terminal does not list your "
+    "scanner, install its driver first."
 )
 
 

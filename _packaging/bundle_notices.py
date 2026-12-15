@@ -30,6 +30,7 @@ COVERED = {
     "shiboken6": "LGPL-3.0-only, see notices section 2",
     "pyinstaller": "GPL-2.0-or-later with bootloader exception, see notices section 4",
     "pyinstaller-hooks-contrib": "Apache-2.0 / GPL-2.0 with exception, see notices section 4",
+    "python-sane": "HPND-style permissive (scanner access on Linux), see notices section 9",
     "typing-extensions": "PSF-2.0 (used by PyWinRT), see notices section 6",
     "winrt-runtime": "MIT (PyWinRT), see notices section 6",
     "winrt-windows-devices-scanners": "MIT (PyWinRT), see notices section 6",
