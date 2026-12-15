@@ -24,23 +24,66 @@ The source code of every version is on the [Releases page](https://github.com/sk
 - Scan pages from any Windows (WIA) or Linux (SANE) scanner into a new PDF or an open one
 - Recognize text on scanned pages (OCR, English and Spanish built in, more to download) so it can be searched, selected, redacted and edited
 
-### Running the Linux AppImage
+### Installing the Linux AppImage
 
-[Download the AppImage](https://github.com/skyjoe66/openmarkup-pdf/releases/latest/download/OpenMarkupPDF-x86_64.AppImage), then make it executable and open it:
+An AppImage is a single file that holds the whole app, so nothing is installed
+system-wide. Keep it in an apps folder rather than in Downloads. `~/Applications` is the
+usual place (`~` means your home folder).
+
+[Download the AppImage](https://github.com/skyjoe66/openmarkup-pdf/releases/latest/download/OpenMarkupPDF-x86_64.AppImage),
+then move it to `~/Applications`, make it executable and open it:
 
 ```bash
-cd ~/Downloads
-chmod +x OpenMarkupPDF-x86_64.AppImage
-./OpenMarkupPDF-x86_64.AppImage
+mkdir -p ~/Applications
+mv ~/Downloads/OpenMarkupPDF-x86_64.AppImage ~/Applications/
+chmod +x ~/Applications/OpenMarkupPDF-x86_64.AppImage
+~/Applications/OpenMarkupPDF-x86_64.AppImage
 ```
 
 The release page's "Source code" files are the program's source, not the app; you do
 not need them to run it.
 
-You can also right-click the file, open Properties, allow it to run as a program, and then
-double-click it. It runs on Ubuntu 22.04 and later, Linux Mint 21 and later, and other
-distributions of the same age or newer. Desktop systems already have everything it needs.
-On a minimal system or in WSL on Windows, first install the graphics libraries:
+#### Add it to your app menu
+
+To start the app from the menu, pin it to the panel or dock, and see it under Open With
+for PDFs, add a launcher (a `.desktop` file) and its icon. Run this once after the steps
+above:
+
+```bash
+cd ~/Applications
+./OpenMarkupPDF-x86_64.AppImage --appimage-extract io.github.skyjoe66.OpenMarkupPDF.png
+mkdir -p ~/.local/share/icons ~/.local/share/applications
+mv squashfs-root/io.github.skyjoe66.OpenMarkupPDF.png ~/.local/share/icons/
+rm -r squashfs-root
+cat > ~/.local/share/applications/io.github.skyjoe66.OpenMarkupPDF.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Name=OpenMarkup PDF
+Comment=Read, mark up, redact, scan and edit PDFs
+Exec="$HOME/Applications/OpenMarkupPDF-x86_64.AppImage" %F
+Icon=$HOME/.local/share/icons/io.github.skyjoe66.OpenMarkupPDF.png
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+StartupWMClass=OpenMarkupPDF
+EOF
+update-desktop-database ~/.local/share/applications
+```
+
+OpenMarkup PDF then appears in the menu under Office. The `StartupWMClass` line ties the
+app's window to the launcher, so a pinned icon and the open window share one panel
+button. For a new version, download it and replace the file in `~/Applications`, keeping
+the same name; the launcher keeps working.
+
+To remove the app, delete `~/Applications/OpenMarkupPDF-x86_64.AppImage`,
+`~/.local/share/applications/io.github.skyjoe66.OpenMarkupPDF.desktop` and
+`~/.local/share/icons/io.github.skyjoe66.OpenMarkupPDF.png`.
+
+#### Requirements
+
+It runs on Ubuntu 22.04 and later, Linux Mint 21 and later, and other distributions of
+the same age or newer. Desktop systems already have everything it needs. On a minimal
+system or in WSL on Windows, first install the graphics libraries:
 `sudo apt install libgl1 libegl1`.
 
 Scanning uses your system's scanner service (SANE). Many scanners work as they are. Network
