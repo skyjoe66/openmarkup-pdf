@@ -188,7 +188,7 @@ jobs:
 
           **Windows 10 and 11:** install from the [Microsoft Store]($STORE_URL), which keeps it up to date.
 
-          **Linux (64-bit):** download \`OpenMarkupPDF-x86_64.AppImage\` below, make it executable (\`chmod +x\`), and open it. Runs on Ubuntu 22.04, Linux Mint 21 and later.
+          **Linux (64-bit):** download \`OpenMarkupPDF-x86_64.AppImage\` below, move it to \`~/Applications\`, make it executable (\`chmod +x\`), and open it. To add it to your app menu, see [Installing the Linux AppImage](https://github.com/skyjoe66/openmarkup-pdf#installing-the-linux-appimage). Runs on Ubuntu 22.04, Linux Mint 21 and later.
 
           **Chrome extension (OpenMarkup PDF Reader):** install from the [Chrome Web Store](https://chromewebstore.google.com/detail/openmarkup-pdf-reader/cmjnhgjjdiaofhenaklhhcbhomkghmpc), or unzip \`openmarkup-pdf-chrome-*.zip\` below and use Load unpacked in \`chrome://extensions\`.
 
