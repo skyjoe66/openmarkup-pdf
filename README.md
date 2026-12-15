@@ -7,7 +7,7 @@ OpenMarkup PDF is a free PDF reader, creator and editor for Windows 10 and 11.
 - Redact: remove text, images and drawings for good, then check the saved file
 - Insert, delete, move, rotate, extract and split pages; combine PDFs and pictures into a new PDF
 - Add text boxes, shapes, drawings and pictures; fill in PDF forms; print
-- Scan pages from any Windows (WIA) scanner into a new PDF or an open one
+- Scan pages from any Windows (WIA) or Linux (SANE) scanner into a new PDF or an open one
 - Recognize text on scanned pages (OCR, English and Spanish built in, more to download) so it can be searched, selected, redacted and edited
 
 ## Download
@@ -51,12 +51,11 @@ The installer is written to `_packaging\output`. Release steps are in
 
 ### Linux (test builds)
 
-A Linux version is in progress. Scanning is not available on Linux yet. On Ubuntu 22.04 or
-later, with Python 3.13:
+A Linux version is in progress. On Ubuntu 22.04 or later, with Python 3.13:
 
 ```bash
 sudo apt install libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
-    libxcb-image0 libxcb-render-util0 libxcb-shape0 binutils
+    libxcb-image0 libxcb-render-util0 libxcb-shape0 binutils libsane-dev
 python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 python _packaging/fetch_tessdata.py

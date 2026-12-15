@@ -3,8 +3,8 @@
 CI runs this inside the installed Microsoft Store package, where a missing
 file or a blocked Windows API would only show up on people's PCs. The
 report is JSON; the exit code is 0 when both parts worked. A build machine
-has no scanner, so "worked" for scanning means the Windows scanner service
-answered, even with an empty list.
+has no scanner, so "worked" for scanning means the scanner service (Windows
+scanner API, or SANE on Linux) answered, even with an empty list.
 """
 
 from __future__ import annotations
@@ -26,7 +26,9 @@ def run() -> dict[str, object]:
         backend = default_backend()
         report["scanner_backend"] = backend.name
         report["scanners"] = [s.name for s in backend.scanners()]
-        report["scanner_ok"] = backend.name != "none" or sys.platform != "win32"
+        # Windows and Linux must load their scanner service; elsewhere there is none.
+        supported = sys.platform == "win32" or sys.platform.startswith("linux")
+        report["scanner_ok"] = backend.name != "none" or not supported
         reason = getattr(backend, "reason", "")
         if reason:
             report["scanner_error"] = reason
