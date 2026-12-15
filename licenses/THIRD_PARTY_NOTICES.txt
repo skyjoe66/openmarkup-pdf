@@ -15,7 +15,7 @@ make the installer, is available at:
     https://github.com/skyjoe66/openmarkup-pdf
 Each release on that page lists the exact commit it was built from.
 
-The Windows build of OpenMarkup PDF includes the components below. Each keeps its own
+The Windows and Linux builds of OpenMarkup PDF include the components below. Each keeps its own
 license. Full license texts are in this folder:
 
     LICENSE                  GNU Affero General Public License v3 (AGPL-3.0)
@@ -155,6 +155,46 @@ Tesseract contributors, https://github.com/tesseract-ocr/tessdata_fast .
 License: Apache License 2.0 (see Apache-2.0.txt). Other languages you choose in
 Settings are downloaded from the same release and carry the same license.
 
+
+8. Linux system libraries  (Linux builds only)
+----------------------------------------------
+The Linux build (AppImage) also carries some libraries from the Ubuntu system
+it was built on, such as GLib, D-Bus, libxcb and libxkbcommon. Graphics
+drivers, the C and C++ runtimes, fonts and the CUPS print client are not
+included; they come from your own system. Each bundled library keeps its own
+license (mostly LGPL-2.1, MIT or BSD). BUNDLED_COMPONENTS.txt lists every one
+with the Ubuntu source package and version it came from. The package's
+copyright file, with its full license terms, is in the "system-licenses"
+folder, and the license texts those files refer to are in
+"system-licenses/common-licenses". The source code of each package is
+available from the Ubuntu archive, https://launchpad.net/ubuntu/+source/
+followed by the source package name and version.
+
+9. python-sane  (scanner access on Linux)
+-----------------------------------------
+https://github.com/python-pillow/Sane . The Linux build uses it to talk to
+SANE, the scanner service on your computer. SANE itself (libsane and its
+scanner drivers) is not included; it comes from your own system.
+
+(C) Copyright 2003 A.M. Kuchling.  All Rights Reserved
+(C) Copyright 2004 A.M. Kuchling, Ralph Heinkel  All Rights Reserved
+(C) Copyright 2013 Sandro Mani  All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of A.M. Kuchling and
+Ralph Heinkel not be used in advertising or publicity pertaining to
+distribution of the software without specific, written prior permission.
+
+A.M. KUCHLING, R.H. HEINKEL S. MANI DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS,
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY SPECIAL, INDIRECT OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF
+USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
 
 Permissive license texts
 ========================

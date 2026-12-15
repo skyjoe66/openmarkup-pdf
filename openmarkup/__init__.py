@@ -1,4 +1,4 @@
-"""OpenMarkup PDF: a free Windows PDF reader, creator and editor.
+"""OpenMarkup PDF: a free PDF reader, creator and editor for Windows and Linux.
 
 Copyright (C) 2026 Joe Caridi
 
@@ -12,7 +12,7 @@ for more details. You should have received a copy of it along with this
 program (LICENSE). If not, see <https://www.gnu.org/licenses/>.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.1"
 # The name people see: title bars, dialogs, About, the Store listing.
 APP_NAME = "OpenMarkup PDF"
 # The name Windows and Qt use where a space is unsafe: settings, data folder,

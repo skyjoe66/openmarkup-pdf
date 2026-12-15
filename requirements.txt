@@ -15,3 +15,6 @@ winrt-Windows.Foundation==4!10.0.28000.2957; sys_platform == "win32"
 winrt-Windows.Foundation.Collections==4!10.0.28000.2957; sys_platform == "win32"
 winrt-Windows.Storage==4!10.0.28000.2957; sys_platform == "win32"
 winrt-Windows.Storage.Streams==4!10.0.28000.2957; sys_platform == "win32"
+# Scanning on Linux: python-sane (HPND-style permissive license) over the system's
+# SANE library (libsane). Builds from source: needs libsane-dev (Debian/Ubuntu).
+python-sane==2.9.2; sys_platform == "linux"

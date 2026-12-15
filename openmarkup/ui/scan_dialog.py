@@ -8,6 +8,7 @@ by itself, so a scanner switched on while the dialog is open appears.
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 import threading
 from collections.abc import Callable
@@ -56,6 +57,12 @@ NO_SCANNER_HELP = (
     "(WIA) driver; most do once the maker's driver is installed. If yours does "
     "not appear, scan with the scanner's own app and then open or drag the "
     "pictures into OpenMarkup PDF."
+    if sys.platform == "win32"
+    else "No scanners found. OpenMarkup PDF works with scanners that have a SANE "
+    "driver. Many work as they are; network scanners need the 'sane-airscan' "
+    "package, and some brands need the maker's Linux driver (for example "
+    "Brother's brscan). If 'scanimage -L' in a terminal does not list your "
+    "scanner, install its driver first."
 )
 
 

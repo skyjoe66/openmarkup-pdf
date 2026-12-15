@@ -1,6 +1,7 @@
 # PyInstaller spec for OpenMarkup PDF. Build from the repo root:
 #   pyinstaller --noconfirm --distpath _packaging/output/dist --workpath _packaging/output/build _packaging/openmarkup.spec
 # Produces a one-folder app: _packaging/output/dist/OpenMarkupPDF/OpenMarkupPDF.exe
+# (OpenMarkupPDF without .exe on Linux, where build_appimage.sh wraps it).
 
 import re
 import sys
@@ -97,6 +98,11 @@ def _keep(entry):
 
 
 a.binaries = [e for e in a.binaries if _keep(e)]
+if sys.platform.startswith("linux"):
+    # Leave graphics drivers, the C runtime, CUPS and GTK to the user's system.
+    from linux_libs import select as select_linux_libs  # noqa: E402
+
+    a.binaries = select_linux_libs(a.binaries)
 
 # License texts and the generated component list go to _internal/openmarkup/licenses.
 # The build stops here if a bundled package is missing from the notices.
@@ -113,7 +119,7 @@ exe = EXE(
     console=False,
     upx=False,
     version=version_info(),
-    icon=str(ICON),
+    icon=str(ICON) if sys.platform == "win32" else None,
 )
 
 coll = COLLECT(

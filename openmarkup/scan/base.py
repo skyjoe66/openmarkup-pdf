@@ -2,7 +2,8 @@
 
 The window only talks to a ``ScannerBackend``. On Windows that is the Windows
 scanner API (``winrt_backend``), which reaches every scanner with a WIA
-driver. Tests and demos use ``fake_backend``. Nothing here imports Qt.
+driver. On Linux it is SANE (``sane_backend``). Tests and demos use
+``fake_backend``. Nothing here imports Qt.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ class ScanCancelled(ScanError):
 
 @dataclass(frozen=True, slots=True)
 class ScannerInfo:
-    """A scanner Windows knows about."""
+    """A scanner the system knows about."""
 
     id: str
     name: str
@@ -175,8 +176,17 @@ def default_backend() -> ScannerBackend:
         from openmarkup.scan.fake_backend import FakeScanner
 
         return FakeScanner()
+    if sys.platform.startswith("linux"):
+        try:
+            from openmarkup.scan.sane_backend import SaneScanners
+        except Exception as exc:  # python-sane or the system's libsane is missing
+            return NoScanners(
+                "The Linux scanner service (SANE) could not be loaded. Install your "
+                f"distribution's 'libsane1' or 'sane-backends' package. ({exc})"
+            )
+        return SaneScanners()
     if sys.platform != "win32":
-        return NoScanners("Scanning works on Windows only.")
+        return NoScanners("Scanning works on Windows and Linux only.")
     try:
         from openmarkup.scan.winrt_backend import WinRtScanners
     except Exception as exc:  # the Windows scanner API could not load

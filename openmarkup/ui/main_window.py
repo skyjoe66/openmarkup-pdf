@@ -11,7 +11,6 @@ from pathlib import Path
 from PySide6.QtCore import (
     QEvent,
     QPoint,
-    QProcess,
     QSettings,
     QSize,
     QStandardPaths,
@@ -102,6 +101,7 @@ from openmarkup.ui.command_bar import (
     refresh_tooltip,
     spacer,
 )
+from openmarkup.ui.desktop import show_in_folder, show_in_folder_label
 from openmarkup.ui.document_tab import DocumentTab
 from openmarkup.ui.find_bar import FindBar
 from openmarkup.ui.icons import clear_cache as clear_icon_cache
@@ -578,7 +578,7 @@ class MainWindow(QMainWindow):
         self.act_tab_close_all = self._action("Close A&ll", None, self._close_all_tabs)
         self.act_tab_copy_path = self._action("Copy File &Path", None, self._copy_tab_path)
         self.act_tab_show_folder = self._action(
-            "Show in File &Explorer", None, self._show_tab_in_folder
+            show_in_folder_label(), None, self._show_tab_in_folder
         )
         self._decorate_actions()
 
@@ -2087,10 +2087,7 @@ class MainWindow(QMainWindow):
         path = tab.session.document.path if tab is not None else None
         if path is None:
             return
-        if os.name == "nt":
-            QProcess.startDetached("explorer.exe", [f"/select,{os.path.normpath(path)}"])
-        else:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+        show_in_folder(path)
 
     # ----- actions offered by the right-click menus -----------------------------------------
 

@@ -1,20 +1,65 @@
 # OpenMarkup PDF
 
-OpenMarkup PDF is a free PDF reader, creator and editor for Windows 10 and 11.
+OpenMarkup PDF is a free PDF reader, creator and editor for Windows and Linux, with a
+companion Chrome extension for reading and highlighting PDFs in the browser. It has no
+accounts, no advertising and no tracking, and your files stay on your computer.
+
+## Get OpenMarkup PDF
+
+| Version | What it does | Get it |
+| --- | --- | --- |
+| **Windows** 10 and 11 | The full editor | [Microsoft Store](https://apps.microsoft.com/detail/9nc9z454qjh2) (keeps itself up to date) |
+| **Linux** (64-bit Intel/AMD) | The full editor, as an AppImage | `OpenMarkupPDF-<version>-x86_64.AppImage` from the [latest release](https://github.com/skyjoe66/openmarkup-pdf/releases/latest) |
+| **Chrome** extension | OpenMarkup PDF Reader: opens PDF links in Chrome to read, search and highlight | Chrome Web Store (listing coming soon), or `openmarkup-pdf-chrome-<version>.zip` from the [latest release](https://github.com/skyjoe66/openmarkup-pdf/releases/latest) |
+
+The source code of every version is on the [Releases page](https://github.com/skyjoe66/openmarkup-pdf/releases).
+
+## The editor (Windows and Linux)
 
 - Read PDFs in tabs with thumbnails, bookmarks, search and text selection
 - Highlight, underline, strike out, add notes and comments, with undo and redo
 - Redact: remove text, images and drawings for good, then check the saved file
 - Insert, delete, move, rotate, extract and split pages; combine PDFs and pictures into a new PDF
 - Add text boxes, shapes, drawings and pictures; fill in PDF forms; print
-- Scan pages from any Windows (WIA) scanner into a new PDF or an open one
+- Scan pages from any Windows (WIA) or Linux (SANE) scanner into a new PDF or an open one
 - Recognize text on scanned pages (OCR, English and Spanish built in, more to download) so it can be searched, selected, redacted and edited
 
-## Download
+### Running the Linux AppImage
 
-Install OpenMarkup PDF from the Microsoft Store (link coming with the first release). The Store keeps
-it up to date. The source code of every Store version is on the
-[Releases page](https://github.com/skyjoe66/openmarkup-pdf/releases).
+Download the AppImage, make it executable, and open it:
+
+```bash
+chmod +x OpenMarkupPDF-*-x86_64.AppImage
+./OpenMarkupPDF-*-x86_64.AppImage
+```
+
+You can also right-click the file, open Properties, allow it to run as a program, and then
+double-click it. It runs on Ubuntu 22.04 and later, Linux Mint 21 and later, and other
+distributions of the same age or newer. Desktop systems already have everything it needs.
+On a minimal system or in WSL on Windows, first install the graphics libraries:
+`sudo apt install libgl1 libegl1`.
+
+Scanning uses your system's scanner service (SANE). Many scanners work as they are. Network
+scanners need the `sane-airscan` package, and some brands need the maker's Linux driver,
+for example Brother's brscan. If `scanimage -L` in a terminal lists your scanner, OpenMarkup
+PDF can use it.
+
+## The Chrome extension
+
+OpenMarkup PDF Reader opens the PDFs you click in Chrome, from websites or from files on
+your computer, in a clean reader. You can find text, follow links, highlight text in four
+colors, and save a copy with your highlights. It asks for no browser permissions and makes
+no network requests of its own. It needs Chrome 151 or later.
+
+To install it from a release before the store listing is live, unzip
+`openmarkup-pdf-chrome-<version>.zip` into a folder, open `chrome://extensions`, turn on
+Developer mode, and choose Load unpacked. The extension's code is in
+[chrome-extension/](chrome-extension/).
+
+## Privacy
+
+The app and the extension collect no personal data. Details are in the
+[privacy policy](PRIVACY.md).
 
 ## License
 
@@ -25,12 +70,14 @@ version. It comes with no warranty.
 Copyright (C) 2026 Joe Caridi
 
 OpenMarkup PDF uses [PyMuPDF and MuPDF](https://mupdf.com) (AGPL) for PDF work and
-[Qt for Python](https://doc.qt.io/qtforpython-6/) (LGPL) for its interface. The full list of
-bundled components and their licenses is in
-[licenses/THIRD_PARTY_NOTICES.txt](licenses/THIRD_PARTY_NOTICES.txt), and in the app under
-Help > Licenses and Notices.
+[Qt for Python](https://doc.qt.io/qtforpython-6/) (LGPL) for its interface. The Chrome
+extension uses [MuPDF.js](https://mupdf.com) (AGPL). The full list of bundled components and
+their licenses is in [licenses/THIRD_PARTY_NOTICES.txt](licenses/THIRD_PARTY_NOTICES.txt),
+and in the app under Help > Licenses and Notices.
 
 ## Build from source
+
+### Windows
 
 You need Windows, Python 3.13 and [Inno Setup 6](https://jrsoftware.org/isinfo.php)
 (`winget install JRSoftware.InnoSetup`).
@@ -49,7 +96,35 @@ powershell -ExecutionPolicy Bypass -File _packaging\build.ps1   # app + installe
 The installer is written to `_packaging\output`. Release steps are in
 [_packaging/RELEASING.md](_packaging/RELEASING.md).
 
+### Linux
+
+On Ubuntu 22.04 or later, with Python 3.13:
+
+```bash
+sudo apt install libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+    libxcb-image0 libxcb-render-util0 libxcb-shape0 binutils libsane-dev
+python3.13 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+python _packaging/fetch_tessdata.py
+QT_QPA_PLATFORM=offscreen pytest -q          # tests
+python -m openmarkup                         # run from source
+bash _packaging/build_appimage.sh            # app + AppImage in _packaging/output
+```
+
+CI builds the AppImage on every push (artifact "OpenMarkupPDF-linux-appimage").
+
+### Chrome extension
+
+You need Node.js 22.
+
+```bash
+cd chrome-extension
+npm ci
+npm run build                                # build/extension and the store zip
+npx playwright install chromium && xvfb-run -a npm test
+```
+
 ## Reporting problems
 
-Open an [issue](https://github.com/skyjoe66/openmarkup-pdf/issues). Help > Open Log Folder in the
-app shows the error log, which helps with crashes.
+Open an [issue](https://github.com/skyjoe66/openmarkup-pdf/issues). In the app, Help > Open Log
+Folder shows the error log, which helps with crashes.

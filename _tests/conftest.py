@@ -9,6 +9,9 @@ import pymupdf
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# SANE reads its config folder once per process, at its first start. Point it at
+# one that loads only SANE's built-in test scanner, before any test starts SANE.
+os.environ["SANE_CONFIG_DIR"] = str(Path(__file__).resolve().parent / "sane.d")
 
 
 def make_pdf(path: Path, pages: int = 3, password: str | None = None) -> Path:

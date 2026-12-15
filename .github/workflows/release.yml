@@ -1,13 +1,17 @@
 name: Release
 
-# Push a tag such as v1.0.0 on a commit that is on main. This workflow:
+# Push a tag such as v1.1.1 on a commit that is on main. This workflow:
 #   1. checks the tag matches __version__ and is on main, and runs the tests;
 #   2. builds the Microsoft Store package (MSIX) with the identity Partner Center
 #      assigned, and keeps it as the "OpenMarkupPDF-store-package" artifact of this run,
 #      ready to upload in Partner Center (the Store signs it);
-#   3. creates a DRAFT GitHub Release for the tag. GitHub attaches the source code
-#      for the tag, which is the AGPL source offer for that Store version.
-# Nothing is public until the draft is published and the Store submission passes.
+#   3. builds the Linux AppImage on Ubuntu 22.04, plus an archive with the source of
+#      the Ubuntu libraries bundled in it (some are LGPL);
+#   4. builds the Chrome extension zip;
+#   5. creates a DRAFT GitHub Release for the tag with the AppImage, the library
+#      sources and the extension zip attached. GitHub attaches the source code for
+#      the tag, which is the AGPL source offer for every version.
+# Nothing is public until the draft is published.
 #
 # Settings > Secrets and variables > Actions > Variables (from Partner Center >
 # the app > Product identity):
@@ -22,9 +26,11 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Build the Store package and draft the release
+  windows:
+    name: Build the Store package (Windows)
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,24 +84,113 @@ jobs:
           path: _packaging/output/OpenMarkupPDF-*.msix
           retention-days: 90
 
-      - name: Draft the GitHub Release
-        shell: pwsh
+  linux:
+    name: Build the AppImage (Linux)
+    # The oldest Ubuntu runner, so the AppImage also runs on older systems.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Check the tag matches the version
+        run: |
+          version=$(python -c "import openmarkup; print(openmarkup.__version__)")
+          test "${{ github.ref_name }}" = "v$version" || { echo "Tag does not match __version__ $version"; exit 1; }
+      - name: Up-to-date system libraries, with their sources available
+        run: |
+          # Bundle the archive's current versions, so their exact sources can be fetched.
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/sources-src.list > /dev/null
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -y -q upgrade
+          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 \
+            libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+            libxcb-image0 libxcb-render-util0 libxcb-shape0 libcups2 libsane-dev dpkg-dev
+      - run: pip install -r requirements-dev.txt
+      - name: Recognition language files (pinned hashes)
+        run: python _packaging/fetch_tessdata.py
+      - run: pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Build app and AppImage
+        run: bash _packaging/build_appimage.sh
+      - name: Self-test scanning and text recognition in the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          QT_QPA_PLATFORM: offscreen
+          SANE_CONFIG_DIR: ${{ github.workspace }}/_tests/sane.d
+        run: |
+          app=$(ls _packaging/output/OpenMarkupPDF-*-x86_64.AppImage)
+          "$app" --self-test "$RUNNER_TEMP/self-test.json"
+          cat "$RUNNER_TEMP/self-test.json"
+      - name: Sources of the bundled Ubuntu libraries
+        run: |
+          version=$(python -c "import openmarkup; print(openmarkup.__version__)")
+          python _packaging/linux_sources.py \
+            _packaging/output/dist/OpenMarkupPDF/_internal/openmarkup/licenses/BUNDLED_COMPONENTS.txt \
+            "_packaging/output/OpenMarkupPDF-$version-linux-library-sources.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMarkupPDF-linux
+          path: |
+            _packaging/output/OpenMarkupPDF-*-x86_64.AppImage
+            _packaging/output/OpenMarkupPDF-*-linux-library-sources.tar
+          retention-days: 90
+
+  chrome:
+    name: Build the Chrome extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: chrome-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: chrome-extension/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMarkupPDF-chrome
+          path: chrome-extension/build/openmarkup-pdf-chrome-*.zip
+          retention-days: 90
+
+  draft:
+    name: Draft the GitHub Release
+    needs: [windows, linux, chrome]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          pattern: OpenMarkupPDF-{linux,chrome}
+          merge-multiple: true
+      - name: Draft the release with the Linux and Chrome downloads
         env:
           GH_TOKEN: ${{ github.token }}
-          STORE_URL: ${{ vars.STORE_URL }}
+          GH_REPO: ${{ github.repository }}
+          STORE_URL: ${{ vars.STORE_URL || 'https://apps.microsoft.com/detail/9nc9z454qjh2' }}
         run: |
-          $version = "${{ steps.meta.outputs.version }}"
-          $store = if ($env:STORE_URL) { $env:STORE_URL } else { "the Microsoft Store" }
-          $notes = @"
-          OpenMarkup PDF $version for Windows 10 and 11.
+          version="${{ needs.windows.outputs.version }}"
+          ls -la assets
+          cat > notes.md <<NOTES
+          OpenMarkup PDF $version
 
-          Install OpenMarkup PDF from $store.
+          **Windows 10 and 11:** install from the [Microsoft Store]($STORE_URL), which keeps it up to date.
 
-          OpenMarkup PDF is free software under the GNU AGPL v3 or later. This release is the
-          source code of the Store version $version: commit $env:GITHUB_SHA, attached below
-          as "Source code". Build steps are in README.md. Third-party licenses are in
-          licenses/THIRD_PARTY_NOTICES.txt and in the app under Help > Licenses and Notices.
-          "@
-          $notes = ($notes -split "`n" | ForEach-Object { $_.Trim() }) -join "`n"
-          gh release create "${{ github.ref_name }}" --draft --verify-tag `
-            --title "OpenMarkup PDF $version" --notes $notes
+          **Linux (64-bit):** download \`OpenMarkupPDF-$version-x86_64.AppImage\` below, make it executable (\`chmod +x\`), and open it. Runs on Ubuntu 22.04, Linux Mint 21 and later.
+
+          **Chrome extension (OpenMarkup PDF Reader):** install from the Chrome Web Store, or unzip \`openmarkup-pdf-chrome-*.zip\` below and use Load unpacked in \`chrome://extensions\`.
+
+          OpenMarkup PDF is free software under the GNU AGPL v3 or later. This release is built from commit $GITHUB_SHA; its source code is attached below as "Source code". \`OpenMarkupPDF-$version-linux-library-sources.tar\` holds the source of the Ubuntu libraries bundled in the AppImage. Third-party licenses are in licenses/THIRD_PARTY_NOTICES.txt and in the app under Help > Licenses and Notices.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "${{ github.ref_name }}" --draft --verify-tag \
+            --title "OpenMarkup PDF $version" --notes-file notes.md assets/*

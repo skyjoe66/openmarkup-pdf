@@ -21,6 +21,7 @@ from openmarkup import APP_ID, __version__
 from openmarkup.core import crashlog
 from openmarkup.core.package_info import is_packaged
 from openmarkup.engine.mupdf_engine import MuPdfEngine
+from openmarkup.ui.desktop import DESKTOP_ID
 from openmarkup.ui.main_window import ICON_PATH, MainWindow
 from openmarkup.ui.single_instance import SingleInstance, absolute_paths
 
@@ -73,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName(APP_ID)
     app.setApplicationVersion(__version__)
     app.setOrganizationName(APP_ID)
+    if sys.platform != "win32":
+        # Lets Wayland and the dock tie the window to its .desktop file and icon.
+        app.setDesktopFileName(DESKTOP_ID)
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
 
