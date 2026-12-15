@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from openmarkup.core.pages import RangeError, format_page_ranges
 from openmarkup.core.printing import PRINT_DPI, PageChoice, Sizing, pages_to_print, place
 from openmarkup.engine.base import EngineError, PdfDocument
+from openmarkup.ui.desktop import no_printers_message
 
 ERROR_STYLE = "color: #c5221f;"
 DUPLEX_CHOICES = (
@@ -155,7 +156,7 @@ class PrintDialog(QDialog):
         layout.addWidget(self.error)
         layout.addWidget(buttons)
         if not names:
-            self.error.setText("No printers are installed. Add one in Windows Settings.")
+            self.error.setText(no_printers_message())
             self.ok_button.setEnabled(False)
         self._printer_changed(self.printer_box.currentText())
 

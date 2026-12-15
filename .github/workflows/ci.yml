@@ -52,6 +52,84 @@ jobs:
           path: chrome-extension/build/openmarkup-pdf-chrome-*.zip
           retention-days: 30
 
+  linux-appimage:
+    name: App and AppImage (Linux)
+    # The oldest Ubuntu runner, so the AppImage also runs on older systems:
+    # Linux programs built against a newer C library fail on older ones.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Qt runtime libraries, virtual display, desktop file checkers
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 \
+            libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+            libxcb-image0 libxcb-render-util0 libxcb-shape0 libcups2 \
+            xvfb desktop-file-utils appstream
+      - run: pip install -r requirements-dev.txt
+      - name: Recognition language files (pinned hashes)
+        run: python _packaging/fetch_tessdata.py
+      - name: Check the desktop file and AppStream metadata
+        run: |
+          desktop-file-validate _packaging/linux/io.github.skyjoe66.OpenMarkupPDF.desktop
+          appstreamcli validate --no-net _packaging/linux/io.github.skyjoe66.OpenMarkupPDF.metainfo.xml
+      - name: Build app and AppImage
+        run: bash _packaging/build_appimage.sh
+      - name: Check license files and bundled libraries
+        run: |
+          dir=_packaging/output/dist/OpenMarkupPDF/_internal/openmarkup/licenses
+          for f in LICENSE THIRD_PARTY_NOTICES.txt LGPL-3.0.txt GPL-3.0.txt Python-LICENSE.txt PyInstaller-COPYING.txt BUNDLED_COMPONENTS.txt; do
+            test -f "$dir/$f" || { echo "Missing $f in the build"; exit 1; }
+          done
+          cat "$dir/BUNDLED_COMPONENTS.txt"
+          # LGPL: Qt must stay as separate, replaceable libraries.
+          find _packaging/output/dist/OpenMarkupPDF/_internal -name 'libQt6Core.so.6' | grep -q . || \
+            { echo "libQt6Core.so.6 is not a separate file in the build"; exit 1; }
+          # Graphics drivers, the C runtime and CUPS must come from the user's system.
+          for lib in libGL.so.1 libEGL.so.1 libc.so.6 libstdc++.so.6 libcups.so.2 libgtk-3.so.0; do
+            if find _packaging/output/dist/OpenMarkupPDF/_internal -name "$lib" | grep -q .; then
+              echo "$lib must not be bundled"; exit 1
+            fi
+          done
+      - name: Self-test scanning and text recognition in the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          app=$(ls _packaging/output/OpenMarkupPDF-*-x86_64.AppImage)
+          "$app" --self-test "$RUNNER_TEMP/self-test.json"
+          cat "$RUNNER_TEMP/self-test.json"
+          python -c "import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r['ocr_ok'] else 1)" "$RUNNER_TEMP/self-test.json"
+      - name: Smoke test the AppImage and single window (second launch hands its file to the first)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          app=$(ls _packaging/output/OpenMarkupPDF-*-x86_64.AppImage)
+          python -c "import pymupdf; d = pymupdf.open(); d.new_page().insert_text((72, 72), 'hand-off'); d.save('handoff.pdf')"
+          Xvfb :99 -screen 0 1400x900x24 &
+          export DISPLAY=:99
+          sleep 2
+          "$app" &
+          first=$!
+          sleep 10
+          kill -0 "$first" || { echo "The AppImage exited early"; exit 1; }
+          timeout 30 "$app" handoff.pdf || { echo "Second launch failed or hung"; exit 1; }
+          sleep 2
+          kill -0 "$first" || { echo "First copy exited"; exit 1; }
+          log="$HOME/.local/share/OpenMarkupPDF/OpenMarkupPDF/logs/openmarkup.log"
+          cat "$log"
+          grep -q "Opening 1 file(s) sent by another launch" "$log" || { echo "First copy did not receive the file"; exit 1; }
+          kill "$first"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMarkupPDF-linux-appimage
+          path: _packaging/output/OpenMarkupPDF-*-x86_64.AppImage
+          retention-days: 30
+
   windows:
     name: Tests and installer (Windows)
     runs-on: windows-latest

@@ -176,7 +176,7 @@ def default_backend() -> ScannerBackend:
 
         return FakeScanner()
     if sys.platform != "win32":
-        return NoScanners("Scanning works on Windows only.")
+        return NoScanners("Scanning on Linux is coming in a later update.")
     try:
         from openmarkup.scan.winrt_backend import WinRtScanners
     except Exception as exc:  # the Windows scanner API could not load

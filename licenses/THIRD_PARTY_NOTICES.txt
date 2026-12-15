@@ -15,7 +15,7 @@ make the installer, is available at:
     https://github.com/skyjoe66/openmarkup-pdf
 Each release on that page lists the exact commit it was built from.
 
-The Windows build of OpenMarkup PDF includes the components below. Each keeps its own
+The Windows and Linux builds of OpenMarkup PDF include the components below. Each keeps its own
 license. Full license texts are in this folder:
 
     LICENSE                  GNU Affero General Public License v3 (AGPL-3.0)
@@ -155,6 +155,20 @@ Tesseract contributors, https://github.com/tesseract-ocr/tessdata_fast .
 License: Apache License 2.0 (see Apache-2.0.txt). Other languages you choose in
 Settings are downloaded from the same release and carry the same license.
 
+
+8. Linux system libraries  (Linux builds only)
+----------------------------------------------
+The Linux build (AppImage) also carries some libraries from the Ubuntu system
+it was built on, such as GLib, D-Bus, libxcb and libxkbcommon. Graphics
+drivers, the C and C++ runtimes, fonts and the CUPS print client are not
+included; they come from your own system. Each bundled library keeps its own
+license (mostly LGPL-2.1, MIT or BSD). BUNDLED_COMPONENTS.txt lists every one
+with the Ubuntu source package and version it came from. The package's
+copyright file, with its full license terms, is in the "system-licenses"
+folder, and the license texts those files refer to are in
+"system-licenses/common-licenses". The source code of each package is
+available from the Ubuntu archive, https://launchpad.net/ubuntu/+source/
+followed by the source package name and version.
 
 Permissive license texts
 ========================

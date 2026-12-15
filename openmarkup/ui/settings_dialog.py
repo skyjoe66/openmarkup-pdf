@@ -186,11 +186,16 @@ class SettingsDialog(QDialog):
         ocr_hint.setStyleSheet("color: palette(mid);")
         ocr_layout.addWidget(ocr_hint)
 
-        windows = QGroupBox("Windows", self)
+        on_windows = sys.platform == "win32"
+        windows = QGroupBox("Windows" if on_windows else "System", self)
         win_layout = QVBoxLayout(windows)
         hint = QLabel(
             "Windows decides the default PDF app. This opens the Settings page "
-            "where you can pick OpenMarkup PDF for .pdf files.",
+            "where you can pick OpenMarkup PDF for .pdf files."
+            if on_windows
+            else "Your desktop decides the default PDF app. Pick OpenMarkup PDF for PDF "
+            "files in your system settings, or right-click a PDF in the file manager "
+            "and choose Open With.",
             windows,
         )
         hint.setWordWrap(True)
@@ -198,7 +203,9 @@ class SettingsDialog(QDialog):
             "Make OpenMarkup PDF the Default PDF App...", windows
         )
         self.default_apps_button.clicked.connect(open_default_apps)
-        self.default_apps_button.setEnabled(sys.platform == "win32")
+        self.default_apps_button.setEnabled(on_windows)
+        # Linux has no single Settings page to open, so the button would do nothing.
+        self.default_apps_button.setVisible(on_windows)
         self.log_button = QPushButton("Open Log Folder", windows)
         self.log_button.setToolTip(
             "The error log OpenMarkup PDF keeps on this PC. Nothing is sent."
