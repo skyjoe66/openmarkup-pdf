@@ -1,6 +1,6 @@
 [project]
 name = "openmarkup"
-description = "OpenMarkup PDF: a free Windows PDF reader, creator and editor."
+description = "OpenMarkup PDF: a free PDF reader, creator and editor for Windows and Linux."
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "licenses/*.txt"]
 authors = [{ name = "Joe Caridi" }]

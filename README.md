@@ -49,6 +49,24 @@ powershell -ExecutionPolicy Bypass -File _packaging\build.ps1   # app + installe
 The installer is written to `_packaging\output`. Release steps are in
 [_packaging/RELEASING.md](_packaging/RELEASING.md).
 
+### Linux (test builds)
+
+A Linux version is in progress. Scanning is not available on Linux yet. On Ubuntu 22.04 or
+later, with Python 3.13:
+
+```bash
+sudo apt install libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+    libxcb-image0 libxcb-render-util0 libxcb-shape0 binutils
+python3.13 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+python _packaging/fetch_tessdata.py
+QT_QPA_PLATFORM=offscreen pytest -q          # tests
+python -m openmarkup                         # run from source
+bash _packaging/build_appimage.sh            # app + AppImage in _packaging/output
+```
+
+CI builds the AppImage on every push (artifact "OpenMarkupPDF-linux-appimage").
+
 ## Reporting problems
 
 Open an [issue](https://github.com/skyjoe66/openmarkup-pdf/issues). Help > Open Log Folder in the

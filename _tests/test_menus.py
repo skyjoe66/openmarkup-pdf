@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QToolBar, QToolButton
 
 from openmarkup.engine.base import OFF, AnnotKind, Box
 from openmarkup.ui.command_bar import Mode
+from openmarkup.ui.desktop import show_in_folder_label
 from openmarkup.ui.icons import icon, icon_names
 from openmarkup.ui.page_view import Tool
 
@@ -427,7 +428,7 @@ def test_tab_menu_closes_others(window_factory, tmp_path: Path) -> None:
         "Save",
         "Save As...",
         "Copy File Path",
-        "Show in File Explorer",
+        show_in_folder_label().replace("&", ""),
         "Close Tab",
         "Close Others",
         "Close All",

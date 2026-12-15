@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenMarkup PDF
+GenericName=PDF Editor
+Comment=Read, mark up, redact, scan and edit PDFs
+Exec=OpenMarkupPDF %F
+Icon=io.github.skyjoe66.OpenMarkupPDF
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+Keywords=pdf;redact;highlight;annotate;ocr;scan;forms;
+StartupWMClass=OpenMarkupPDF

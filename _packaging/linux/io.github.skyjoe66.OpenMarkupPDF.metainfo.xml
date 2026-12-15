@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (C) 2026 Joe Caridi -->
+<component type="desktop-application">
+  <id>io.github.skyjoe66.OpenMarkupPDF</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>OpenMarkup PDF</name>
+  <summary>Read, mark up, redact and edit PDFs</summary>
+  <developer id="io.github.skyjoe66">
+    <name>Joe Caridi</name>
+  </developer>
+  <description>
+    <p>
+      OpenMarkup PDF is a free PDF reader, creator and editor. It has no accounts,
+      no advertising and no tracking, and your files stay on your computer.
+    </p>
+    <ul>
+      <li>Read PDFs in tabs with thumbnails, bookmarks, search and text selection</li>
+      <li>Highlight, underline, strike out, add notes and comments, with undo and redo</li>
+      <li>Redact: remove text, images and drawings for good, then check the saved file</li>
+      <li>Insert, delete, move, rotate, extract and split pages; combine PDFs and pictures</li>
+      <li>Add text boxes, shapes, drawings and pictures; fill in PDF forms; print</li>
+      <li>Recognize text on scanned pages (OCR) so it can be searched, selected and redacted</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.skyjoe66.OpenMarkupPDF.desktop</launchable>
+  <url type="homepage">https://github.com/skyjoe66/openmarkup-pdf</url>
+  <url type="bugtracker">https://github.com/skyjoe66/openmarkup-pdf/issues</url>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <mediatype>application/pdf</mediatype>
+    <binary>OpenMarkupPDF</binary>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="1.1.0" date="2026-12-15">
+      <description>
+        <p>First Linux build.</p>
+      </description>
+    </release>
+  </releases>
+</component>
