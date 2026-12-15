@@ -89,3 +89,20 @@ def test_metainfo_matches_app() -> None:
     releases = root.findall("releases/release")
     # The newest release entry must be the version being built.
     assert releases and releases[0].get("version") == __version__
+
+
+def test_library_sources_are_read_from_the_inventory() -> None:
+    sys.path.insert(0, str(ROOT / "_packaging"))
+    import linux_sources
+
+    sys.path.pop(0)
+    inventory = (
+        "Linux system libraries, from the build machine's packages:\n"
+        "libglib2.0-0 (source package glib2.0 2.72.4-0ubuntu2.4): system-licenses/x; a.so\n"
+        "libgio (source package glib2.0 2.72.4-0ubuntu2.4): system-licenses/y; b.so\n"
+        "libkrb5-3 (source package krb5 1.19.2-2ubuntu0.4): system-licenses/z; c.so\n"
+    )
+    assert linux_sources.source_packages(inventory) == [
+        ("glib2.0", "2.72.4-0ubuntu2.4"),
+        ("krb5", "1.19.2-2ubuntu0.4"),
+    ]

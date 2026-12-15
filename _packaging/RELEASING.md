@@ -1,6 +1,10 @@
 # Releasing OpenMarkup PDF
 
-OpenMarkup PDF is distributed through the Microsoft Store as an MSIX package. The Store signs
+OpenMarkup PDF ships in three forms from one tag: the Windows app through the Microsoft
+Store, the Linux app as an AppImage on GitHub Releases, and the Chrome extension
+(OpenMarkup PDF Reader) through the Chrome Web Store, with its zip also on the release.
+
+The Windows app is distributed through the Microsoft Store as an MSIX package. The Store signs
 the package after certification, so users get no SmartScreen warning and there is no
 certificate to buy. The Inno Setup installer that CI builds is for testing builds only;
 it is unsigned and is not published.
@@ -42,7 +46,8 @@ the Store:
 2. Tag the merge commit on `main` and push the tag, e.g. `v1.0.0` (the first Store release). (Or on GitHub:
    Releases > Draft a new release > choose a new tag on `main`.)
 3. The Release workflow checks the tag, runs the tests, builds the MSIX with your Store
-   identity, and drafts the GitHub Release. Download the **OpenMarkupPDF-store-package**
+   identity, builds the Linux AppImage and the Chrome extension zip, and drafts the GitHub
+   Release with the AppImage, the extension zip and the Linux library sources attached. Download the **OpenMarkupPDF-store-package**
    artifact from the workflow run page.
 4. Partner Center > the app > Start submission (or Update):
    - Pricing and availability: Free.
@@ -55,9 +60,16 @@ the Store:
      classic Windows desktop application packaged as MSIX; it opens, edits and saves
      PDF files the user chooses."
    - Submit. Certification usually takes a few business days.
-5. When the Store version is live, publish the draft GitHub Release. After the first
-   release, add the listing link as the `STORE_URL` repository variable so later release
-   notes link to it, and put it in README.md.
+5. Publish the draft GitHub Release (Releases > the draft > Edit > Publish release). That
+   makes the Linux AppImage available. If the release also goes to the Microsoft Store,
+   publish it once the Store version is live.
+6. Chrome extension: if `chrome-extension/package.json` has a new version, upload the
+   zip from the release in the Chrome Web Store dashboard (steps in
+   `chrome-extension/_store/listing.md`). Once its listing is live, put the link in
+   README.md.
+
+The release notes link to the Microsoft Store listing; set the `STORE_URL` repository
+variable to change that link.
 
 ## What changes inside the Store version
 
