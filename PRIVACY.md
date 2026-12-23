@@ -1,6 +1,6 @@
 # OpenMarkup PDF Privacy Policy
 
-Effective date: December 15, 2026
+Effective date: December 22, 2026
 
 OpenMarkup PDF is a free, open source PDF reader and editor for Windows and Linux. OpenMarkup PDF Reader is its companion extension for Google Chrome. This policy explains what the app and the extension do with your information. The short version is that the app does not collect, store on any server, sell, or share any personal data. It has no accounts, no advertising, no analytics, and no telemetry.
 
