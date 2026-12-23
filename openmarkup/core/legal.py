@@ -1,4 +1,4 @@
-"""Copyright, license and source-code facts shown in Help."""
+"""Copyright, license and web links shown in Help."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 COPYRIGHT = "Copyright (C) 2026 Joe Caridi"
 LICENSE_NAME = "GNU Affero General Public License v3 or later (AGPL-3.0-or-later)"
 SOURCE_URL = "https://github.com/skyjoe66/openmarkup-pdf"
+CHROME_EXTENSION_URL = "https://chromewebstore.google.com/detail/openmarkup-pdf-reader/cmjnhgjjdiaofhenaklhhcbhomkghmpc"
 
 # Installed builds carry the texts in _internal/openmarkup/licenses (see
 # _packaging/bundle_notices.py); a source checkout has them in licenses/ and LICENSE.

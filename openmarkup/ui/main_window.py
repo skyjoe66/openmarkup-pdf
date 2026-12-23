@@ -62,7 +62,7 @@ from openmarkup.core.crashlog import get_logger
 from openmarkup.core.editing import DEFAULT_FONT_SIZE, DEFAULT_LINE_WIDTH, PALETTE
 from openmarkup.core.geometry import image_box
 from openmarkup.core.layout import MARGIN_PX
-from openmarkup.core.legal import COPYRIGHT, LICENSE_NAME, SOURCE_URL
+from openmarkup.core.legal import CHROME_EXTENSION_URL, COPYRIGHT, LICENSE_NAME, SOURCE_URL
 from openmarkup.core.package_info import visible_path
 from openmarkup.core.pages import SplitPart, format_page_ranges, safe_file_stem
 from openmarkup.core.preferences import Preferences, open_zoom_level
@@ -547,6 +547,9 @@ class MainWindow(QMainWindow):
         self.act_about = self._action("&About OpenMarkup PDF", None, self.show_about)
         self.act_licenses = self._action("&Licenses and Notices", None, self.show_licenses)
         self.act_source = self._action("&Source Code", None, self.open_source_page)
+        self.act_chrome_extension = self._action(
+            "Get the &Chrome Extension", None, self.open_chrome_extension_page
+        )
         self.act_settings = self._action(
             "Se&ttings...", QKeySequence(std.Preferences) or "Ctrl+,", self.show_settings
         )
@@ -736,6 +739,8 @@ class MainWindow(QMainWindow):
 
         help_menu = bar.addMenu("&Help")
         help_menu.addAction(self.act_shortcuts)
+        help_menu.addSeparator()
+        help_menu.addAction(self.act_chrome_extension)
         help_menu.addSeparator()
         help_menu.addAction(self.act_log_folder)
         help_menu.addSeparator()
@@ -2993,7 +2998,9 @@ class MainWindow(QMainWindow):
             f"{COPYRIGHT}<br><br>"
             f"{APP_NAME} is free software under the {LICENSE_NAME}. It comes with "
             "no warranty.<br>"
-            f'Source code: <a href="{SOURCE_URL}">{SOURCE_URL}</a><br><br>'
+            f'Source code: <a href="{SOURCE_URL}">{SOURCE_URL}</a><br>'
+            f'Chrome extension: <a href="{CHROME_EXTENSION_URL}">OpenMarkup PDF Reader</a>'
+            "<br><br>"
             f"PDF engine: {engine_version} (AGPL v3).<br>"
             "Interface: Qt for Python (PySide6), LGPL v3.<br>"
             "Full texts and other components: Help &gt; Licenses and Notices."
@@ -3011,3 +3018,7 @@ class MainWindow(QMainWindow):
     def open_source_page(self) -> None:
         """Open the source code repository in the browser."""
         QDesktopServices.openUrl(QUrl(SOURCE_URL))
+
+    def open_chrome_extension_page(self) -> None:
+        """Open the Chrome extension's Chrome Web Store page in the browser."""
+        QDesktopServices.openUrl(QUrl(CHROME_EXTENSION_URL))
