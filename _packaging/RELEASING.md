@@ -47,19 +47,30 @@ the Store:
    Releases > Draft a new release > choose a new tag on `main`.)
 3. The Release workflow checks the tag, runs the tests, builds the MSIX with your Store
    identity, builds the Linux AppImage and the Chrome extension zip, and drafts the GitHub
-   Release with the AppImage, the extension zip and the Linux library sources attached. Download the **OpenMarkupPDF-store-package**
-   artifact from the workflow run page.
-4. Partner Center > the app > Start submission (or Update):
-   - Pricing and availability: Free.
-   - Properties: category Productivity; no personal data is collected or sent.
-   - Age ratings: complete the questionnaire.
-   - Packages: upload the `.msix` from step 3.
-   - Store listings: description, at least one screenshot, and the source code link
-     <https://github.com/skyjoe66/openmarkup-pdf>.
-   - The `runFullTrust` capability needs a short reason, for example: "OpenMarkup PDF is a
-     classic Windows desktop application packaged as MSIX; it opens, edits and saves
-     PDF files the user chooses."
-   - Submit. Certification usually takes a few business days.
+   Release with the AppImage, the extension zip and the Linux library sources attached.
+4. When all of that succeeds, its last job (**Submit to the Microsoft Store**, workflow
+   `store-upload.yml`) uploads the MSIX with the Microsoft Store Developer CLI and submits
+   it for certification. The listing, pricing and age ratings carry over from the last
+   published submission. Certification usually takes a few business days; Partner Center
+   emails you the result. Notes:
+   - If you have a submission in progress in Partner Center (for example a listing edit),
+     the upload deletes that draft and starts a new one. Finish or submit listing edits
+     before you push a tag.
+   - To send the MSIX of an earlier Release run: Actions > Store upload > Run workflow,
+     and enter that run's ID (the number at the end of the run's page address).
+   - To check the Store credentials without changing anything: Actions > Store CLI check >
+     Run workflow.
+   - Credentials are the repository secrets `PARTNER_CENTER_TENANT_ID`,
+     `PARTNER_CENTER_SELLER_ID`, `PARTNER_CENTER_CLIENT_ID` and
+     `PARTNER_CENTER_CLIENT_SECRET`, from the Entra app "openmarkup-store-cli" (its client
+     secret expires 2028-12-14; make a new one and update the secret before then).
+   - To upload by hand instead: download the **OpenMarkupPDF-store-package** artifact from
+     the run page, then Partner Center > the app > Update > Packages, and Submit. For a
+     brand-new listing you also fill in pricing (Free), properties (Productivity, no
+     personal data), age ratings, the listing with the source link
+     <https://github.com/skyjoe66/openmarkup-pdf>, and the `runFullTrust` reason
+     ("OpenMarkup PDF is a classic Windows desktop application packaged as MSIX; it opens,
+     edits and saves PDF files the user chooses.").
 5. Publish the draft GitHub Release (Releases > the draft > Edit > Publish release). That
    makes the Linux AppImage available. If the release also goes to the Microsoft Store,
    publish it once the Store version is live.
