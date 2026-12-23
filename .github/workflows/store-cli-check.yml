@@ -1,0 +1,85 @@
+name: Store CLI check
+
+# Read-only test of the Microsoft Store Developer CLI (msstore) with the
+# Partner Center secrets. It signs in, lists the apps and shows the app's
+# submission status. It never creates, changes or submits anything in the Store.
+#
+# Run it from the Actions tab: Store CLI check > Run workflow.
+#
+# Settings > Secrets and variables > Actions > Secrets:
+#   PARTNER_CENTER_TENANT_ID, PARTNER_CENTER_SELLER_ID,
+#   PARTNER_CENTER_CLIENT_ID, PARTNER_CENTER_CLIENT_SECRET
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: [".github/workflows/store-cli-check.yml"]
+
+permissions:
+  contents: read
+
+env:
+  STORE_PRODUCT_ID: 9NC9Z454QJH2
+
+jobs:
+  check:
+    name: Sign in and read the Store listing
+    runs-on: windows-latest
+    env:
+      PC_TENANT_ID: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+      PC_SELLER_ID: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+      PC_CLIENT_ID: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+      PC_CLIENT_SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+    steps:
+      - name: Check the four secrets are set (values are never printed)
+        shell: pwsh
+        run: |
+          $missing = @()
+          foreach ($pair in @(
+              @("PARTNER_CENTER_TENANT_ID", $env:PC_TENANT_ID),
+              @("PARTNER_CENTER_SELLER_ID", $env:PC_SELLER_ID),
+              @("PARTNER_CENTER_CLIENT_ID", $env:PC_CLIENT_ID),
+              @("PARTNER_CENTER_CLIENT_SECRET", $env:PC_CLIENT_SECRET))) {
+            if ([string]::IsNullOrWhiteSpace($pair[1])) {
+              Write-Host "MISSING: $($pair[0])"; $missing += $pair[0]
+            } else {
+              Write-Host "set: $($pair[0]) ($($pair[1].Trim().Length) characters)"
+            }
+          }
+          # A GUID has 36 characters; a seller ID is a number.
+          if ($env:PC_TENANT_ID -and $env:PC_TENANT_ID.Trim() -notmatch '^[0-9a-fA-F-]{36}$') { Write-Host "WARNING: PARTNER_CENTER_TENANT_ID does not look like a GUID" }
+          if ($env:PC_CLIENT_ID -and $env:PC_CLIENT_ID.Trim() -notmatch '^[0-9a-fA-F-]{36}$') { Write-Host "WARNING: PARTNER_CENTER_CLIENT_ID does not look like a GUID" }
+          if ($env:PC_SELLER_ID -and $env:PC_SELLER_ID.Trim() -notmatch '^[0-9]+$') { Write-Host "WARNING: PARTNER_CENTER_SELLER_ID is not all digits" }
+          if ($missing.Count -gt 0) { throw "Missing secrets: $($missing -join ', ')" }
+
+      - name: Install the Microsoft Store CLI
+        uses: microsoft/microsoft-store-apppublisher@v1.1
+
+      - name: Sign in with the secrets
+        shell: pwsh
+        run: |
+          msstore reconfigure `
+            --tenantId $env:PC_TENANT_ID.Trim() `
+            --sellerId $env:PC_SELLER_ID.Trim() `
+            --clientId $env:PC_CLIENT_ID.Trim() `
+            --clientSecret $env:PC_CLIENT_SECRET.Trim()
+          if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed (exit $LASTEXITCODE)" }
+
+      - name: List apps (read-only)
+        shell: pwsh
+        run: |
+          msstore apps list
+          if ($LASTEXITCODE -ne 0) { throw "msstore apps list failed (exit $LASTEXITCODE)" }
+
+      - name: App details (read-only)
+        shell: pwsh
+        run: |
+          msstore apps get $env:STORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore apps get failed (exit $LASTEXITCODE)" }
+
+      - name: Submission status (read-only)
+        shell: pwsh
+        run: |
+          msstore submission status $env:STORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore submission status failed (exit $LASTEXITCODE)" }
