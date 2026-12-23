@@ -1,6 +1,6 @@
 # OpenMarkup PDF Privacy Policy
 
-Effective date: December 15, 2026
+Effective date: December 22, 2026
 
 OpenMarkup PDF is a free, open source PDF reader and editor for Windows and Linux. OpenMarkup PDF Reader is its companion extension for Google Chrome. This policy explains what the app and the extension do with your information. The short version is that the app does not collect, store on any server, sell, or share any personal data. It has no accounts, no advertising, no analytics, and no telemetry.
 
@@ -14,7 +14,7 @@ When you scan, the app talks to your scanner through the scanning service built 
 
 The app connects to the internet in only one situation: when you choose an extra text recognition language in Settings. English and Spanish are included with the app. If you tick another language, the app downloads that language's data file from the Tesseract project's public repository on GitHub, at `raw.githubusercontent.com`. The file is checked against a fixed SHA-256 fingerprint before it is used and is then kept on your computer so it does not need to be downloaded again. As with any web request, GitHub receives your IP address and a standard request header. The request contains no information about you or your documents. GitHub's handling of that request is covered by the [GitHub Privacy Statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
 
-The About window also has a link to the app's source code. Clicking it opens the page in your web browser; the app itself sends nothing.
+The Help menu and the About window also have links to the app's source code and to its Chrome extension in the Chrome Web Store. Clicking one opens the page in your web browser; the app itself sends nothing.
 
 ## Information kept on your computer
 

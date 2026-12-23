@@ -1,0 +1,104 @@
+name: Store upload
+
+# Uploads the MSIX built by a Release run to the Microsoft Store and sends it to
+# certification. This submits a new version of the app to the Store.
+#
+# - Called by release.yml on every version tag, after the builds and the draft
+#   GitHub Release succeed.
+# - Can be run by hand (Actions > Store upload > Run workflow) with the ID of an
+#   earlier Release run, to send that run's MSIX. The run ID is the number at the
+#   end of the run's page address.
+#
+# Uses the Partner Center secrets PARTNER_CENTER_TENANT_ID, PARTNER_CENTER_SELLER_ID,
+# PARTNER_CENTER_CLIENT_ID and PARTNER_CENTER_CLIENT_SECRET.
+#
+# Note: if a submission is already in progress in Partner Center, msstore publish
+# deletes that pending draft and starts a new one from the last published version.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID of the Release run whose MSIX to upload"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  STORE_PRODUCT_ID: 9NC9Z454QJH2
+
+jobs:
+  upload:
+    name: Upload to the Microsoft Store
+    runs-on: windows-latest
+    # Only one Store submission at a time.
+    concurrency:
+      group: microsoft-store-submission
+      cancel-in-progress: false
+    env:
+      PC_TENANT_ID: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+      PC_SELLER_ID: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+      PC_CLIENT_ID: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+      PC_CLIENT_SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+    steps:
+      - name: Check the four secrets are set (values are never printed)
+        shell: pwsh
+        run: |
+          $missing = @()
+          if (-not $env:PC_TENANT_ID) { $missing += "PARTNER_CENTER_TENANT_ID" }
+          if (-not $env:PC_SELLER_ID) { $missing += "PARTNER_CENTER_SELLER_ID" }
+          if (-not $env:PC_CLIENT_ID) { $missing += "PARTNER_CENTER_CLIENT_ID" }
+          if (-not $env:PC_CLIENT_SECRET) { $missing += "PARTNER_CENTER_CLIENT_SECRET" }
+          if ($missing.Count -gt 0) { throw "Missing secrets: $($missing -join ', ')" }
+
+      - name: Download the MSIX from this run
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/download-artifact@v4
+        with:
+          name: OpenMarkupPDF-store-package
+          path: store-package
+
+      - name: Download the MSIX from the chosen Release run
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/download-artifact@v4
+        with:
+          name: OpenMarkupPDF-store-package
+          path: store-package
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Find the MSIX
+        id: msix
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem store-package -Filter "OpenMarkupPDF-*.msix")
+          if ($files.Count -ne 1) { throw "Expected one MSIX, found $($files.Count)" }
+          Write-Host "Uploading $($files[0].Name) ($([math]::Round($files[0].Length / 1MB, 1)) MB)"
+          "path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Install the Microsoft Store CLI
+        uses: microsoft/microsoft-store-apppublisher@v1.1
+
+      - name: Sign in
+        shell: pwsh
+        run: |
+          msstore reconfigure `
+            --tenantId $env:PC_TENANT_ID.Trim() `
+            --sellerId $env:PC_SELLER_ID.Trim() `
+            --clientId $env:PC_CLIENT_ID.Trim() `
+            --clientSecret $env:PC_CLIENT_SECRET.Trim()
+          if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed (exit $LASTEXITCODE)" }
+
+      - name: Upload and submit for certification
+        shell: pwsh
+        run: |
+          msstore publish "${{ steps.msix.outputs.path }}" -id $env:STORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore publish failed (exit $LASTEXITCODE)" }
+
+      - name: Submission status
+        shell: pwsh
+        run: msstore submission status $env:STORE_PRODUCT_ID
