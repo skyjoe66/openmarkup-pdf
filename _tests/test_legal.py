@@ -9,7 +9,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 from pytestqt.qtbot import QtBot
 
-from openmarkup.core.legal import COPYRIGHT, SOURCE_URL, license_files
+from openmarkup.core.legal import CHROME_EXTENSION_URL, COPYRIGHT, SOURCE_URL, license_files
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -89,6 +89,21 @@ def test_about_names_license_and_source(window_factory, qtbot: QtBot) -> None:  
     assert SOURCE_URL in seen[0]
     assert "AGPL" in seen[0] or "Affero" in seen[0]
     assert COPYRIGHT in seen[0]
+    assert CHROME_EXTENSION_URL in seen[0]
+
+
+def test_help_opens_the_chrome_extension_listing(window_factory, monkeypatch) -> None:  # noqa: ANN001
+    opened: list[str] = []
+    monkeypatch.setattr(
+        "openmarkup.ui.main_window.QDesktopServices.openUrl",
+        lambda url: opened.append(url.toString()),
+    )
+    w = window_factory()
+    help_menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "&Help")
+    assert w.act_chrome_extension in help_menu.actions()
+    w.act_chrome_extension.trigger()
+    assert opened == [CHROME_EXTENSION_URL]
+    assert CHROME_EXTENSION_URL in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_old_product_name_is_gone() -> None:
